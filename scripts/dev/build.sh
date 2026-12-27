@@ -13,6 +13,12 @@ DONATION_MODE="${5:-None}"
 ALL_ABIS="${6:-${ANDROID_ALL_ABIS:-false}}"
 
 cd "$REPO_ROOT"
+if [[ "$ALL_ABIS" == "true" ]]; then
+    "$REPO_ROOT/scripts/dev/build-core.sh" android --all-abis
+else
+    "$REPO_ROOT/scripts/dev/build-core.sh" android --abi arm64-v8a
+fi
+
 MAKE_ARGS=(
     "Flavor=$FLAVOR"
     "Configuration=$CONFIG"

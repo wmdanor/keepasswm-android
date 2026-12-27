@@ -53,6 +53,12 @@ if [[ -n "$tracked_keystores" ]]; then
     fail "Signing keystore/certificate file(s) tracked in git: $tracked_keystores"
 fi
 
+# 1b. Ensure no compiled keepasswm_core native libraries are tracked in git
+tracked_core_libs="$(git ls-files '*libkeepasswm_core*' || true)"
+if [[ -n "$tracked_core_libs" ]]; then
+    fail "Compiled keepasswm_core binary tracked in git (must be built from source): $tracked_core_libs"
+fi
+
 # 2. Ensure Classic manifests never receive Modern version placeholders
 for classic_manifest in \
     "src/keepass2android-app/Manifests/AndroidManifest_net.xml" \

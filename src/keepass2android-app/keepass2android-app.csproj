@@ -747,15 +747,19 @@
   </ItemGroup>
   <ItemGroup Condition="'$(AndroidAllAbis)' == 'true' Or ('$(RuntimeIdentifier)' == '' And '$(RuntimeIdentifiers)' == 'android-arm64') Or '$(RuntimeIdentifier)' == 'android-arm64'">
     <AndroidNativeLibrary Include="..\java\argon2\libs\arm64-v8a\libargon2.so" Link="arm64-v8a\libargon2.so" />
+    <AndroidNativeLibrary Include="..\..\build\keepasswm-core\android\arm64-v8a\libkeepasswm_core.so" Link="arm64-v8a\libkeepasswm_core.so" />
   </ItemGroup>
   <ItemGroup Condition="'$(AndroidAllAbis)' == 'true' Or '$(RuntimeIdentifier)' == 'android-arm'">
     <AndroidNativeLibrary Include="..\java\argon2\libs\armeabi-v7a\libargon2.so" Link="armeabi-v7a\libargon2.so" />
+    <AndroidNativeLibrary Include="..\..\build\keepasswm-core\android\armeabi-v7a\libkeepasswm_core.so" Link="armeabi-v7a\libkeepasswm_core.so" />
   </ItemGroup>
   <ItemGroup Condition="'$(AndroidAllAbis)' == 'true' Or '$(RuntimeIdentifier)' == 'android-x86'">
     <AndroidNativeLibrary Include="..\java\argon2\libs\x86\libargon2.so" Link="x86\libargon2.so" />
+    <AndroidNativeLibrary Include="..\..\build\keepasswm-core\android\x86\libkeepasswm_core.so" Link="x86\libkeepasswm_core.so" />
   </ItemGroup>
   <ItemGroup Condition="'$(AndroidAllAbis)' == 'true' Or '$(RuntimeIdentifier)' == 'android-x64'">
     <AndroidNativeLibrary Include="..\java\argon2\libs\x86_64\libargon2.so" Link="x86_64\libargon2.so" />
+    <AndroidNativeLibrary Include="..\..\build\keepasswm-core\android\x86_64\libkeepasswm_core.so" Link="x86_64\libkeepasswm_core.so" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Xamarin.AndroidX.Camera.Camera2" Version="1.4.2.3" />
@@ -788,6 +792,12 @@
   </ItemGroup>
   <Target Name="ValidateDonationMode" BeforeTargets="BeforeBuild;CollectPackageReferences">
     <Error Condition="'$(DonationMode)'!='None' And '$(DonationMode)'!='Web' And '$(DonationMode)'!='Billing'" Text="Invalid DonationMode '$(DonationMode)'. Allowed values: None, Web, Billing." />
+  </Target>
+  <Target Name="ValidateKeepasswmCoreNativeLibraries" BeforeTargets="BeforeBuild">
+    <Error Condition="('$(AndroidAllAbis)' == 'true' Or ('$(RuntimeIdentifier)' == '' And '$(RuntimeIdentifiers)' == 'android-arm64') Or '$(RuntimeIdentifier)' == 'android-arm64') And !Exists('..\..\build\keepasswm-core\android\arm64-v8a\libkeepasswm_core.so')" Text="Missing arm64-v8a libkeepasswm_core.so. Run ./scripts/dev/build-core.sh android --abi arm64-v8a." />
+    <Error Condition="('$(AndroidAllAbis)' == 'true' Or '$(RuntimeIdentifier)' == 'android-arm') And !Exists('..\..\build\keepasswm-core\android\armeabi-v7a\libkeepasswm_core.so')" Text="Missing armeabi-v7a libkeepasswm_core.so. Run ./scripts/dev/build-core.sh android --abi armeabi-v7a." />
+    <Error Condition="('$(AndroidAllAbis)' == 'true' Or '$(RuntimeIdentifier)' == 'android-x86') And !Exists('..\..\build\keepasswm-core\android\x86\libkeepasswm_core.so')" Text="Missing x86 libkeepasswm_core.so. Run ./scripts/dev/build-core.sh android --abi x86." />
+    <Error Condition="('$(AndroidAllAbis)' == 'true' Or '$(RuntimeIdentifier)' == 'android-x64') And !Exists('..\..\build\keepasswm-core\android\x86_64\libkeepasswm_core.so')" Text="Missing x86_64 libkeepasswm_core.so. Run ./scripts/dev/build-core.sh android --abi x86_64." />
   </Target>
   <Target Name="RefreshSignedUniversalApkTimestamp" AfterTargets="_CreateUniversalApkFromBundle" Condition="Exists('$(ApkFileSigned)')">
     <Touch Files="$(ApkFileSigned)" />

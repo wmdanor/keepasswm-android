@@ -36,6 +36,7 @@ using Google.Android.Material.FloatingActionButton;
 using Google.Android.Material.Navigation;
 using KeePassLib;
 using KeePassLib.Interfaces;
+using KeePassLib.KeepasswmCore;
 using KeePassLib.Security;
 using KeePassLib.Utility;
 using KeeTrayTOTP.Libraries;
@@ -617,7 +618,8 @@ namespace keepass2android.modern
             long vCode = Android.OS.Build.VERSION.SdkInt >= Android.OS.BuildVersionCodes.P
                 ? pkgInfo.LongVersionCode
                 : pkgInfo.VersionCode;
-            versionFooter.Text = $"{GetString(AppNames.AppNameResource)} · {pkgInfo.VersionName} (build {vCode})";
+            string coreBanner = GetCachedCoreDiagnosticsBanner();
+            versionFooter.Text = $"{GetString(AppNames.AppNameResource)} · {pkgInfo.VersionName} (build {vCode}) · {coreBanner}";
           }
         }
         catch (Exception ex)
@@ -636,6 +638,29 @@ namespace keepass2android.modern
           }
         };
       }
+    }
+
+    private static readonly Lazy<string> s_coreDiagnosticsBanner = new Lazy<string>(() =>
+    {
+      try
+      {
+        return KeepasswmCoreClient.VerifyAndGetBanner();
+      }
+      catch (KeepasswmCoreException ex)
+      {
+        Kp2aLog.Log($"keepasswm_core runtime check failed: status={ex.Status}");
+        return $"core error ({ex.Status})";
+      }
+      catch (Exception ex)
+      {
+        Kp2aLog.Log($"keepasswm_core runtime check failed: {ex.GetType().Name}");
+        return $"core error ({ex.GetType().Name})";
+      }
+    });
+
+    private static string GetCachedCoreDiagnosticsBanner()
+    {
+      return s_coreDiagnosticsBanner.Value;
     }
 
     private void HandleScrollOrSearchRetap(ref long lastTapMs)

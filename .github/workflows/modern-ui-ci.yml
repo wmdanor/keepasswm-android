@@ -68,6 +68,21 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-tests-
 
+      - name: Fetch pinned keepasswm-core & setup Rust toolchain
+        run: ./scripts/dev/build-core.sh toolchain
+
+      - name: Cache keepasswm-core Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "build/keepasswm-core/src -> ../target"
+          key: host-${{ hashFiles('scripts/dev/keepasswm-core.env') }}
+          cache-workspace-crates: true
+          cache-directories: |
+            build/keepasswm-core/host
+
+      - name: Build host keepasswm_core library
+        run: ./scripts/dev/build-core.sh host
+
       - name: Run Modern Core & Autofill unit tests
         run: ./scripts/dev/test.sh
 
@@ -124,6 +139,21 @@ jobs:
             echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/28.2.13676358"
             echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/28.2.13676358"
           } >> "$GITHUB_ENV"
+
+      - name: Fetch pinned keepasswm-core & setup Rust toolchain
+        run: ./scripts/dev/build-core.sh toolchain
+
+      - name: Cache keepasswm-core Rust build (x86_64)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "build/keepasswm-core/src -> ../target"
+          key: android-x86_64-${{ hashFiles('scripts/dev/keepasswm-core.env') }}
+          cache-workspace-crates: true
+          cache-directories: |
+            build/keepasswm-core/android
+
+      - name: Build Android x86_64 keepasswm_core (16 KB alignment check)
+        run: ./scripts/dev/build-core.sh android --abi x86_64
 
       - name: Install .NET Android workload
         run: dotnet workload install android

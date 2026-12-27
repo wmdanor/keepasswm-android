@@ -7,6 +7,9 @@ source "$REPO_ROOT/scripts/dev/env.sh"
 
 cd "$REPO_ROOT"
 
+echo "=== Ensuring pinned host keepasswm_core library ==="
+"$REPO_ROOT/scripts/dev/build-core.sh" host
+
 echo "=== Running Kp2aAutofillParser.Tests ==="
 dotnet test src/Kp2aAutofillParser.Tests/Kp2aAutofillParser.Tests.csproj
 

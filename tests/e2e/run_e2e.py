@@ -658,6 +658,17 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
         self.device.capture_screenshot("03_message")
         self.device.wait_until_gone(short_id="snackbar_text", timeout=10.0)
 
+        # Verify the APK loaded libkeepasswm_core.so and completed kpwm_core_version + core.ping
+        version_footer = self.device.scroll_to_find(
+            short_id="modern_tools_version_label",
+            max_swipes=5,
+        )
+        self.assertRegex(
+            version_footer.text,
+            r"core \d+\.\d+\.\d+ \(abi 1\)",
+            f"Expected live keepasswm_core banner in Tools footer, got: {version_footer.text!r}",
+        )
+
         # Android's own preview of the copied text covers the Items tab for some seconds
         deadline = time.monotonic() + 20
         while "ClipboardOverlay" in self.device.shell("dumpsys", "window", "windows", check=False):

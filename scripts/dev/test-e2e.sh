@@ -135,6 +135,9 @@ build_e2e_apk() {
     local version_code="${MODERN_VERSION_CODE:-25800}"
     local version_name="${MODERN_VERSION_NAME:-1.17-wm.e2e+${short_sha}}"
 
+    echo "==> Building pinned Android keepasswm_core ($ABI, 16 KB page alignment)..."
+    "$REPO_ROOT/scripts/dev/build-core.sh" android --abi "$ABI"
+
     echo "==> Preparing manifest, native (argon2), Java deps, and NuGet restore ($FLAVOR)..."
     make manifestlink native java nuget \
         Flavor="$FLAVOR" \
@@ -184,6 +187,7 @@ build_e2e_apk() {
     mkdir -p "$REPO_ROOT/dist"
     local dest_apk="$REPO_ROOT/dist/${APK_PREFIX}-${ABI#android-}.apk"
     cp -f "$built_apk" "$dest_apk"
+    "$REPO_ROOT/scripts/dev/build-core.sh" verify-apk "$dest_apk" --expected-abi "$ABI"
     ls -lh "$dest_apk"
     APK_PATH="$dest_apk"
 }

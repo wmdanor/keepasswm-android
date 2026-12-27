@@ -22,4 +22,14 @@
     <Compile Include="..\Kp2aBusinessLogic\database\MasterKeyUtil.cs" Link="MasterKeyUtil.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\build\keepasswm-core\host\libkeepasswm_core.so" Link="libkeepasswm_core.so" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\build\keepasswm-core\host\libkeepasswm_core.so')" />
+    <None Include="..\..\build\keepasswm-core\host\libkeepasswm_core.dylib" Link="libkeepasswm_core.dylib" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\build\keepasswm-core\host\libkeepasswm_core.dylib')" />
+  </ItemGroup>
+
+  <Target Name="EnsureKeepasswmCoreHostAssets" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('..\..\build\keepasswm-core\host\libkeepasswm_core.so') And !Exists('..\..\build\keepasswm-core\host\libkeepasswm_core.dylib')" Text="Missing host keepasswm_core native library under build/keepasswm-core/host/. Run ./scripts/dev/build-core.sh host (or ./scripts/dev/test.sh)." />
+    <Error Condition="!Exists('..\..\build\keepasswm-core\src\cases\merge\fingerprints.json')" Text="Missing pinned keepasswm-core shared cases under build/keepasswm-core/src/cases/merge/. Run ./scripts/dev/build-core.sh host (or ./scripts/dev/test.sh)." />
+  </Target>
+
 </Project>
