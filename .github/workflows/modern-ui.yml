@@ -83,6 +83,24 @@ jobs:
             echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/28.2.13676358"
           } >> "$GITHUB_ENV"
 
+      - name: Fetch pinned keepasswm-core & setup Rust toolchain
+        run: ./scripts/dev/build-core.sh toolchain
+
+      - name: Cache keepasswm-core Rust build (host + arm64-v8a)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "build/keepasswm-core/src -> ../target"
+          key: host-arm64-${{ hashFiles('scripts/dev/keepasswm-core.env') }}
+          cache-workspace-crates: true
+          cache-directories: |
+            build/keepasswm-core/host
+            build/keepasswm-core/android
+
+      - name: Build keepasswm_core (host + Android arm64-v8a + 16 KB check)
+        run: |
+          ./scripts/dev/build-core.sh host
+          ./scripts/dev/build-core.sh android --abi arm64-v8a
+
       - name: Install .NET Android workload
         run: dotnet workload install android
 
@@ -115,6 +133,8 @@ jobs:
           ./scripts/dev/build.sh NoNet Release apk true None false
           cp -f src/keepass2android-app/bin/Release/net9.0-android/publish/io.github.wmdanor.keepasswm_nonet-Signed.apk "dist/nonet.apk"
           ls -lh dist/*.apk
+          ./scripts/dev/build-core.sh verify-apk "dist/net.apk" --expected-abi arm64-v8a
+          ./scripts/dev/build-core.sh verify-apk "dist/nonet.apk" --expected-abi arm64-v8a
           AAPT2="$(ls -1 "$ANDROID_SDK_ROOT/build-tools/"*/aapt2 | sort -V | tail -n 1)"
           "$AAPT2" dump badging "dist/net.apk" | head -n 1
           "$AAPT2" dump badging "dist/nonet.apk" | head -n 1
