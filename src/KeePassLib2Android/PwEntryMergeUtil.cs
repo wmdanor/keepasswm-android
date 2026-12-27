@@ -56,6 +56,54 @@ namespace KeePassLib
         new DateTime(2999, 12, 29, 23, 59, 59, DateTimeKind.Utc);
 
     /// <summary>
+    /// Minimum valid UTC Unix epoch second in KDBX / <c>rules/merge.md</c> (<c>0001-01-01T00:00:00Z</c>).
+    /// </summary>
+    public const long MinUnixTimeSeconds = -62135596800L;
+
+    /// <summary>
+    /// Maximum valid UTC Unix epoch second in KDBX / <c>rules/merge.md</c> (<c>9999-12-31T23:59:59Z</c>).
+    /// </summary>
+    public const long MaxUnixTimeSeconds = 253402300799L;
+
+    /// <summary>
+    /// Normalizes any negative KDBX history item limit to <c>-1</c> (unlimited).
+    /// </summary>
+    public static int NormalizeHistoryLimit(int limit)
+    {
+      return limit < 0 ? -1 : limit;
+    }
+
+    /// <summary>
+    /// Normalizes any negative KDBX history byte-size limit to <c>-1</c> (unlimited).
+    /// </summary>
+    public static long NormalizeHistoryLimit(long limit)
+    {
+      return limit < 0 ? -1L : limit;
+    }
+
+    /// <summary>
+    /// Resolves conflicting database history item limits symmetrically: unlimited (<c>-1</c>)
+    /// beats any finite cap, otherwise the larger finite cap wins (<c>rules/merge.md</c> Section 6.1).
+    /// </summary>
+    public static int ResolveEffectiveHistoryLimit(int localLimit, int remoteLimit)
+    {
+      int a = NormalizeHistoryLimit(localLimit);
+      int b = NormalizeHistoryLimit(remoteLimit);
+      return (a < 0 || b < 0) ? -1 : Math.Max(a, b);
+    }
+
+    /// <summary>
+    /// Resolves conflicting database history byte-size limits symmetrically: unlimited (<c>-1</c>)
+    /// beats any finite cap, otherwise the larger finite cap wins (<c>rules/merge.md</c> Section 6.1).
+    /// </summary>
+    public static long ResolveEffectiveHistoryLimit(long localLimit, long remoteLimit)
+    {
+      long a = NormalizeHistoryLimit(localLimit);
+      long b = NormalizeHistoryLimit(remoteLimit);
+      return (a < 0 || b < 0) ? -1L : Math.Max(a, b);
+    }
+
+    /// <summary>
     /// Returns true for volatile auto-generated Desktop (KeePassXC / KeePassWM) CustomData keys
     /// that are refreshed on open/save and must be excluded from canonical content equality and digesting.
     /// </summary>
@@ -339,6 +387,401 @@ namespace KeePassLib
     }
 
     /// <summary>
+    /// Computes the shared cross-platform <c>kpwm-entry-size-v1</c> canonical byte count
+    /// (<c>rules/merge.md</c> Section 4) over the exact canonical fields hashed by
+    /// <see cref="ComputeContentDigest"/>, excluding nested history, volatile CustomData,
+    /// and fixed platform memory-layout overhead. Never demotes <see cref="ProtectedString"/>
+    /// secrets to managed plaintext strings.
+    /// </summary>
+    public static ulong ComputeCanonicalSize(PwEntry entry)
+    {
+      if (entry == null) throw new ArgumentNullException(nameof(entry));
+
+      ulong total = 0;
+
+      // 1. Canonical Strings: all 5 standard keys (default "") + custom keys
+      var seenStandard = new HashSet<string>(StringComparer.Ordinal);
+      foreach (KeyValuePair<string, ProtectedString> kvp in entry.Strings)
+      {
+        if (PwDefs.IsStandardField(kvp.Key))
+          seenStandard.Add(kvp.Key);
+
+        total = checked(total + (ulong)Encoding.UTF8.GetByteCount(kvp.Key));
+        total = checked(total + ComputeCanonicalProtectedStringUtf8Length(kvp.Value));
+      }
+      foreach (string stdKey in StandardStringFields)
+      {
+        if (!seenStandard.Contains(stdKey))
+          total = checked(total + (ulong)Encoding.UTF8.GetByteCount(stdKey));
+      }
+
+      // 2. Binaries (attachments)
+      foreach (KeyValuePair<string, ProtectedBinary> kvp in entry.Binaries)
+      {
+        total = checked(total + (ulong)Encoding.UTF8.GetByteCount(kvp.Key));
+        if (kvp.Value != null)
+          total = checked(total + kvp.Value.Length);
+      }
+
+      // 3. Canonical deduplicated Tags
+      foreach (byte[] tagUtf8 in GetCanonicalTagsUtf8(entry.Tags))
+        total = checked(total + (ulong)tagUtf8.Length);
+
+      // 4. OverrideUrl
+      total = checked(total + ComputeCanonicalPlainStringUtf8Length(entry.OverrideUrl));
+
+      // 5. Auto-Type default sequence + associations (multiset)
+      AutoTypeConfig autoType = entry.AutoType;
+      if (autoType != null)
+      {
+        total = checked(total + ComputeCanonicalPlainStringUtf8Length(autoType.DefaultSequence));
+        foreach (AutoTypeAssociation assoc in autoType.Associations)
+        {
+          total = checked(total + ComputeCanonicalPlainStringUtf8Length(assoc.WindowName));
+          total = checked(total + ComputeCanonicalPlainStringUtf8Length(assoc.Sequence));
+        }
+      }
+
+      // 6. Non-volatile CustomData
+      if (entry.CustomData != null)
+      {
+        foreach (KeyValuePair<string, string> kvp in entry.CustomData)
+        {
+          if (IsVolatileCustomDataKey(kvp.Key))
+            continue;
+          total = checked(total + (ulong)Encoding.UTF8.GetByteCount(kvp.Key));
+          total = checked(total + ComputeCanonicalPlainStringUtf8Length(kvp.Value));
+        }
+      }
+
+      return total;
+    }
+
+    private sealed class MaxDigestDescendingComparer : IComparer<byte[]>
+    {
+      internal static readonly MaxDigestDescendingComparer Instance = new MaxDigestDescendingComparer();
+
+      public int Compare(byte[]? x, byte[]? y)
+      {
+        if (ReferenceEquals(x, y)) return 0;
+        if (x == null) return 1;
+        if (y == null) return -1;
+        // PriorityQueue<TElement, TPriority> is a min-heap, so invert unsigned comparison
+        // so the highest digest is dequeued first.
+        return CompareBytesUnsigned(y, x);
+      }
+    }
+
+    private sealed class SyncHistoryCandidate
+    {
+      public required PwEntry Entry;
+      public required byte[] Digest;
+      public long EffectiveTimeSec;
+      public int SideRank;
+      public int KindRank;
+      public int HistoryIndex;
+      public bool NeedsClone;
+      public ulong? CachedSize;
+
+      public ulong GetCanonicalSize()
+      {
+        if (!CachedSize.HasValue)
+          CachedSize = ComputeCanonicalSize(Entry);
+        return CachedSize.Value;
+      }
+    }
+
+    /// <summary>
+    /// Plans the merged history of an entry according to <c>rules/merge.md</c> Section 6.3
+    /// (Steps 2-4): fast path for <c>maxItems == 0</c>, clamping all candidate timestamps
+    /// strictly below <paramref name="winnerLastModTime"/> (rejecting <see cref="MinUnixTimeSeconds"/>
+    /// underflow), deduplicating by canonical digest keeping max effective time, and running the
+    /// downward Integrated Max-Digest Heap Sweep with greedy-skip <c>history_max_size</c> pruning.
+    /// Does not mutate any input entry so callers can apply atomically after planning succeeds.
+    /// </summary>
+    public static List<(long AssignedTimeSec, PwEntry Entry)> PlanSyncEntryHistory(
+        DateTime winnerLastModTime,
+        PwObjectList<PwEntry>? localHistory,
+        PwObjectList<PwEntry>? remoteHistory,
+        PwEntry? loserCandidate,
+        byte[]? loserDigest,
+        bool loserFromRemote,
+        int effectiveMaxItems,
+        long effectiveMaxSize)
+    {
+      int maxItems = NormalizeHistoryLimit(effectiveMaxItems);
+      long maxSize = NormalizeHistoryLimit(effectiveMaxSize);
+
+      // Step 2: Fast path for max_items == 0 (returns before clamping, matching Case 34).
+      if (maxItems == 0)
+        return new List<(long AssignedTimeSec, PwEntry Entry)>();
+
+      bool hasAny = (localHistory != null && localHistory.UCount > 0)
+          || (remoteHistory != null && remoteHistory.UCount > 0)
+          || loserCandidate != null;
+      if (!hasAny)
+        return new List<(long AssignedTimeSec, PwEntry Entry)>();
+
+      long winnerTimeSec = ToUnixEpochSecondsUtc(winnerLastModTime);
+
+      // Step 3: Pool candidates, clamp strictly below winnerTimeSec, and deduplicate by digest.
+      var uniqueByDigest = new Dictionary<string, SyncHistoryCandidate>(StringComparer.Ordinal);
+
+      void ConsiderCandidate(
+          PwEntry raw,
+          byte[]? precomputedDigest,
+          bool needsClone,
+          int sideRank,
+          int kindRank,
+          int historyIndex)
+      {
+        long rawSec = ToUnixEpochSecondsUtc(raw.LastModificationTime);
+        long effectiveSec;
+        if (rawSec >= winnerTimeSec)
+        {
+          if (winnerTimeSec <= MinUnixTimeSeconds)
+          {
+            throw new InvalidOperationException(
+                "Cannot clamp history revision strictly below MIN_TIME when HistoryMaxItems != 0.");
+          }
+          effectiveSec = winnerTimeSec - 1;
+        }
+        else
+        {
+          effectiveSec = rawSec;
+        }
+
+        byte[] digest = precomputedDigest ?? ComputeContentDigest(raw);
+        string digestKey = Convert.ToHexString(digest);
+
+        if (uniqueByDigest.TryGetValue(digestKey, out SyncHistoryCandidate? existing))
+        {
+          int timeCmp = effectiveSec.CompareTo(existing.EffectiveTimeSec);
+          bool replace;
+          if (timeCmp != 0)
+            replace = timeCmp > 0;
+          else if (sideRank != existing.SideRank)
+            replace = sideRank < existing.SideRank;
+          else if (kindRank != existing.KindRank)
+            replace = kindRank < existing.KindRank;
+          else
+            replace = historyIndex < existing.HistoryIndex;
+
+          if (!replace)
+            return;
+        }
+
+        uniqueByDigest[digestKey] = new SyncHistoryCandidate
+        {
+          Entry = raw,
+          Digest = digest,
+          EffectiveTimeSec = effectiveSec,
+          SideRank = sideRank,
+          KindRank = kindRank,
+          HistoryIndex = historyIndex,
+          NeedsClone = needsClone,
+        };
+      }
+
+      if (localHistory != null)
+      {
+        for (int i = 0; i < (int)localHistory.UCount; ++i)
+          ConsiderCandidate(localHistory.GetAt((uint)i), null, needsClone: false, sideRank: 0, kindRank: 1, historyIndex: i);
+      }
+      if (remoteHistory != null)
+      {
+        for (int i = 0; i < (int)remoteHistory.UCount; ++i)
+          ConsiderCandidate(remoteHistory.GetAt((uint)i), null, needsClone: true, sideRank: 1, kindRank: 1, historyIndex: i);
+      }
+      if (loserCandidate != null)
+      {
+        ConsiderCandidate(
+            loserCandidate,
+            loserDigest,
+            needsClone: false, // Already cloned by CreateBackupCopyAt
+            sideRank: loserFromRemote ? 1 : 0,
+            kindRank: 0,
+            historyIndex: 0);
+      }
+
+      // Step 4: Downward Max-Digest Heap Sweep with Greedy-Skip history_max_size pruning.
+      var candidates = new List<SyncHistoryCandidate>(uniqueByDigest.Values);
+      candidates.Sort((x, y) => y.EffectiveTimeSec.CompareTo(x.EffectiveTimeSec));
+
+      var heap = new PriorityQueue<SyncHistoryCandidate, byte[]>(MaxDigestDescendingComparer.Instance);
+      var kept = new List<(long AssignedTimeSec, SyncHistoryCandidate Candidate)>();
+      ulong usedSize = 0;
+      long? cursorTime = null;
+      bool slotsExhausted = false;
+      int idx = 0;
+
+      while (maxItems < 0 || kept.Count < maxItems)
+      {
+        if (heap.Count == 0)
+        {
+          if (idx >= candidates.Count)
+            break;
+          if (!slotsExhausted)
+          {
+            long bTime = candidates[idx].EffectiveTimeSec;
+            if (!cursorTime.HasValue || bTime < cursorTime.Value)
+              cursorTime = bTime;
+          }
+        }
+
+        while (idx < candidates.Count && (slotsExhausted || candidates[idx].EffectiveTimeSec >= cursorTime!.Value))
+        {
+          SyncHistoryCandidate c = candidates[idx++];
+          heap.Enqueue(c, c.Digest);
+        }
+
+        if (heap.Count == 0)
+          break;
+
+        SyncHistoryCandidate cand = heap.Dequeue();
+
+        if (maxSize >= 0)
+        {
+          ulong budget = (ulong)maxSize;
+          ulong candSize = cand.GetCanonicalSize();
+          if (candSize > budget || usedSize > budget - candSize)
+            continue;
+        }
+
+        if (slotsExhausted)
+        {
+          throw new InvalidOperationException(
+              "Cannot place history revision: no free UTC second >= MIN_TIME remains.");
+        }
+
+        long assignedSec = cursorTime!.Value;
+        kept.Add((assignedSec, cand));
+        if (maxSize >= 0)
+          usedSize += cand.GetCanonicalSize();
+
+        if (assignedSec == MinUnixTimeSeconds)
+          slotsExhausted = true;
+        else
+          cursorTime = assignedSec - 1;
+      }
+
+      // Reverse kept so output history is ascending by AssignedTimeSec (oldest first, matching KDBX).
+      var result = new List<(long AssignedTimeSec, PwEntry Entry)>(kept.Count);
+      for (int i = kept.Count - 1; i >= 0; --i)
+      {
+        SyncHistoryCandidate cand = kept[i].Candidate;
+        PwEntry entry = cand.NeedsClone ? cand.Entry.CloneDeep() : cand.Entry;
+        result.Add((kept[i].AssignedTimeSec, entry));
+      }
+      return result;
+    }
+
+    /// <summary>
+    /// Applies a history plan produced by <see cref="PlanSyncEntryHistory"/> to
+    /// <paramref name="targetEntry"/> in ascending timestamp order.
+    /// </summary>
+    public static void ApplySyncEntryHistory(
+        PwEntry targetEntry,
+        List<(long AssignedTimeSec, PwEntry Entry)>? plannedHistory)
+    {
+      if (targetEntry == null) throw new ArgumentNullException(nameof(targetEntry));
+
+      targetEntry.History.Clear();
+      if (plannedHistory == null || plannedHistory.Count == 0)
+        return;
+
+      foreach (var item in plannedHistory)
+      {
+        PwEntry histEntry = item.Entry;
+        histEntry.Uuid = targetEntry.Uuid;
+        if (histEntry.History.UCount > 0)
+          histEntry.History.Clear();
+        histEntry.LastModificationTime = DateTimeOffset.FromUnixTimeSeconds(item.AssignedTimeSec).UtcDateTime;
+        targetEntry.History.Add(histEntry);
+      }
+    }
+
+    /// <summary>
+    /// Prunes an entry's history list newest-first against <c>history_max_items</c> and
+    /// greedy-skip <c>history_max_size</c> using canonical <see cref="ComputeCanonicalSize"/>
+    /// (<c>kpwm-entry-size-v1</c>), keeping history maintenance during KDBX save/load and local
+    /// edits consistent with sync merges.
+    /// </summary>
+    public static bool PruneHistoryByCanonicalLimits(
+        PwObjectList<PwEntry>? history,
+        int maxItemsLimit,
+        long maxSizeLimit)
+    {
+      if (history == null || history.UCount == 0)
+        return false;
+
+      int maxItems = NormalizeHistoryLimit(maxItemsLimit);
+      long maxSize = NormalizeHistoryLimit(maxSizeLimit);
+
+      if (maxItems < 0 && maxSize < 0)
+        return false;
+
+      if (maxItems == 0)
+      {
+        history.Clear();
+        return true;
+      }
+
+      int count = (int)history.UCount;
+      if (maxSize < 0 && count <= maxItems)
+        return false;
+
+      var items = new (int Index, long Sec, PwEntry Entry)[count];
+      for (int i = 0; i < count; ++i)
+      {
+        PwEntry pe = history.GetAt((uint)i);
+        items[i] = (i, ToUnixEpochSecondsUtc(pe.LastModificationTime), pe);
+      }
+
+      Array.Sort(items, (x, y) =>
+      {
+        int secCmp = y.Sec.CompareTo(x.Sec);
+        if (secCmp != 0)
+          return secCmp;
+        int digestCmp = CompareBytesUnsigned(ComputeContentDigest(y.Entry), ComputeContentDigest(x.Entry));
+        return digestCmp != 0 ? digestCmp : y.Index.CompareTo(x.Index);
+      });
+
+      var keep = new bool[count];
+      int keptCount = 0;
+      ulong usedSize = 0;
+      ulong budget = maxSize >= 0 ? (ulong)maxSize : 0UL;
+
+      for (int i = 0; i < count; ++i)
+      {
+        if (maxItems >= 0 && keptCount >= maxItems)
+          break;
+
+        if (maxSize >= 0)
+        {
+          ulong itemSize = ComputeCanonicalSize(items[i].Entry);
+          if (itemSize > budget || usedSize > budget - itemSize)
+            continue;
+          usedSize += itemSize;
+        }
+
+        keep[items[i].Index] = true;
+        keptCount++;
+      }
+
+      if (keptCount == count)
+        return false;
+
+      for (int i = count - 1; i >= 0; --i)
+      {
+        if (!keep[i])
+          history.RemoveAt((uint)i);
+      }
+
+      return true;
+    }
+
+    /// <summary>
     /// Computes a 32-byte SHA-256 fingerprint of an entry's rendered state (content, protection
     /// flags, parent group UUID, LastModificationTime, and History; excluding LastAccessTime
     /// and UsageCount) for detecting in-place mutations without retaining secret copies in RAM.
@@ -423,6 +866,32 @@ namespace KeePassLib
       copy.History.Clear();
       copy.LastModificationTime = lastModificationTimeUtc;
       return copy;
+    }
+
+    private static ulong ComputeCanonicalProtectedStringUtf8Length(ProtectedString value)
+    {
+      if (value == null || value.IsEmpty)
+        return 0UL;
+
+      byte[] rawUtf8 = null;
+      try
+      {
+        rawUtf8 = value.ReadUtf8();
+        return (ulong)CanonicalizeUtf8Length(rawUtf8);
+      }
+      finally
+      {
+        if (rawUtf8 != null)
+          MemUtil.ZeroByteArray(rawUtf8);
+      }
+    }
+
+    private static ulong ComputeCanonicalPlainStringUtf8Length(string value)
+    {
+      if (string.IsNullOrEmpty(value))
+        return 0UL;
+
+      return (ulong)Encoding.UTF8.GetByteCount(CanonicalizePlainText(value));
     }
 
     private static int CompareBytesUnsigned(byte[] a, byte[] b)
@@ -613,6 +1082,16 @@ namespace KeePassLib
     // on UTF-8 bytes so ProtectedString secrets are never demoted to managed strings.
     private static int CanonicalizeUtf8Into(byte[] src, byte[] dst)
     {
+      return CanonicalizeUtf8Core(src, dst, write: true);
+    }
+
+    private static int CanonicalizeUtf8Length(ReadOnlySpan<byte> src)
+    {
+      return CanonicalizeUtf8Core(src, Span<byte>.Empty, write: false);
+    }
+
+    private static int CanonicalizeUtf8Core(ReadOnlySpan<byte> src, Span<byte> dst, bool write)
+    {
       int outLen = 0;
       bool pendingCr = false;
       for (int i = 0; i < src.Length; ++i)
@@ -621,7 +1100,10 @@ namespace KeePassLib
         if (b == (byte)'\r')
         {
           if (pendingCr)
-            dst[outLen++] = (byte)'\n';
+          {
+            if (write) dst[outLen] = (byte)'\n';
+            outLen++;
+          }
           pendingCr = true;
           continue;
         }
@@ -636,18 +1118,24 @@ namespace KeePassLib
         if (b == (byte)'\n')
         {
           pendingCr = false;
-          dst[outLen++] = (byte)'\n';
+          if (write) dst[outLen] = (byte)'\n';
+          outLen++;
           continue;
         }
         if (pendingCr)
         {
-          dst[outLen++] = (byte)'\n';
+          if (write) dst[outLen] = (byte)'\n';
+          outLen++;
           pendingCr = false;
         }
-        dst[outLen++] = b;
+        if (write) dst[outLen] = b;
+        outLen++;
       }
       if (pendingCr)
-        dst[outLen++] = (byte)'\n';
+      {
+        if (write) dst[outLen] = (byte)'\n';
+        outLen++;
+      }
       return outLen;
     }
 

@@ -411,12 +411,26 @@ namespace KeePassLibTests
       desktopEntry.Strings.Set(PwDefs.TitleField, new ProtectedString(false, "Desktop Tie"));
       desktopEntry.LastModificationTime = tieSecond;
 
+      PwEntry earlierBackup = _entry.History.GetAt(_entry.History.UCount - 1);
+      byte[] earlierDigest = PwEntryMergeUtil.ComputeContentDigest(earlierBackup);
+      byte[] phoneDigest = PwEntryMergeUtil.ComputeContentDigest(phoneEntry);
+      byte[] desktopDigest = PwEntryMergeUtil.ComputeContentDigest(desktopEntry);
+
       phone.MergeIn(desktop, PwMergeMethod.Synchronize, null);
 
       PwEntry merged = Find(phone, _entry);
-      string loserTitle = merged.Strings.ReadSafe(PwDefs.TitleField) == "Phone Tie" ? "Desktop Tie" : "Phone Tie";
-      Assert.Contains(merged.History, h => h.Strings.ReadSafe(PwDefs.TitleField) == "Earlier History" && h.LastModificationTime == occupiedSecond);
-      Assert.Contains(merged.History, h => h.Strings.ReadSafe(PwDefs.TitleField) == loserTitle && h.LastModificationTime == tieSecond.AddSeconds(-2));
+      bool phoneWon = merged.Strings.ReadSafe(PwDefs.TitleField) == "Phone Tie";
+      string loserTitle = phoneWon ? "Desktop Tie" : "Phone Tie";
+      byte[] loserDigest = phoneWon ? desktopDigest : phoneDigest;
+
+      // rules/merge.md Section 6.3 Step 4 (Issue #47): the losing edit clamps to tieSecond - 1
+      // and competes with the existing history item at tieSecond - 1 by max digest; the higher
+      // digest claims tieSecond - 1 and the lower digest shifts to tieSecond - 2.
+      bool loserClaimsOccupied = PwEntryMergeUtil.CompareDigestsUnsigned(loserDigest, earlierDigest) > 0;
+      DateTime expectedEarlierTime = loserClaimsOccupied ? tieSecond.AddSeconds(-2) : occupiedSecond;
+      DateTime expectedLoserTime = loserClaimsOccupied ? occupiedSecond : tieSecond.AddSeconds(-2);
+      Assert.Contains(merged.History, h => h.Strings.ReadSafe(PwDefs.TitleField) == "Earlier History" && h.LastModificationTime == expectedEarlierTime);
+      Assert.Contains(merged.History, h => h.Strings.ReadSafe(PwDefs.TitleField) == loserTitle && h.LastModificationTime == expectedLoserTime);
     }
 
     [Fact]

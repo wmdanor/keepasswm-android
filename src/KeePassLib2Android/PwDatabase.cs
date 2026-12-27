@@ -785,6 +785,18 @@ namespace KeePassLib
       PwObjectPoolEx ppOrg = PwObjectPoolEx.FromGroup(m_pgRootGroup);
       PwObjectPoolEx ppSrc = PwObjectPoolEx.FromGroup(pdSource.RootGroup);
 
+      int effectiveHistoryMaxItems = 0;
+      long effectiveHistoryMaxSize = 0;
+      HashSet<PwUuid>? syncMergedEntryUuids = null;
+      if (mm == PwMergeMethod.Synchronize)
+      {
+        effectiveHistoryMaxItems = PwEntryMergeUtil.ResolveEffectiveHistoryLimit(
+            m_nHistoryMaxItems, pdSource.m_nHistoryMaxItems);
+        effectiveHistoryMaxSize = PwEntryMergeUtil.ResolveEffectiveHistoryLimit(
+            m_lHistoryMaxSize, pdSource.m_lHistoryMaxSize);
+        syncMergedEntryUuids = new HashSet<PwUuid>();
+      }
+
       GroupHandler ghSrc = delegate (PwGroup pg)
       {
         // if(pg == pdSource.m_pgRootGroup) return true;
@@ -870,7 +882,49 @@ namespace KeePassLib
           InsertObjectAtBestPos<PwEntry>(pgLocalContainer.Entries, peNew, ppSrc);
           peNew.ParentGroup = pgLocalContainer;
         }
-        else // peLocal != null
+        else if (mm == PwMergeMethod.Synchronize)
+        {
+          // Sync path follows rules/merge.md v1 Section 6.3:
+          // winner by (whole UTC second, unsigned kpwm-entry-digest-v1),
+          // distinct loser enters the history candidate pool without pre-shifting,
+          // clamped strictly below winner.time, then integrated max-digest heap sweep
+          // with greedy-skip kpwm-entry-size-v1 pruning.
+          long localSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(peLocal.LastModificationTime);
+          long srcSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(pe.LastModificationTime);
+          byte[] localDigest = PwEntryMergeUtil.ComputeContentDigest(peLocal);
+          byte[] srcDigest = PwEntryMergeUtil.ComputeContentDigest(pe);
+          int digestCmp = PwEntryMergeUtil.CompareDigestsUnsigned(srcDigest, localDigest);
+          bool digestsEqual = (digestCmp == 0);
+          bool srcWins = (srcSec > localSec) || ((srcSec == localSec) && (digestCmp > 0));
+
+          DateTime winnerTime = srcWins ? pe.LastModificationTime : peLocal.LastModificationTime;
+          PwEntry? loserCandidate = null;
+          byte[]? loserDigest = null;
+          if (!digestsEqual)
+          {
+            PwEntry loserSource = srcWins ? peLocal : pe;
+            loserCandidate = PwEntryMergeUtil.CreateBackupCopyAt(
+                loserSource, PwEntryMergeUtil.TruncateToUtcSeconds(loserSource.LastModificationTime));
+            loserDigest = srcWins ? localDigest : srcDigest;
+          }
+
+          var plannedHistory = PwEntryMergeUtil.PlanSyncEntryHistory(
+              winnerTime,
+              peLocal.History,
+              pe.History,
+              loserCandidate,
+              loserDigest,
+              loserFromRemote: !srcWins,
+              effectiveHistoryMaxItems,
+              effectiveHistoryMaxSize);
+
+          if (srcWins)
+            peLocal.AssignProperties(pe, false, false, false);
+
+          PwEntryMergeUtil.ApplySyncEntryHistory(peLocal, plannedHistory);
+          syncMergedEntryUuids!.Add(peLocal.Uuid);
+        }
+        else // peLocal != null (non-Synchronize merge modes keep upstream behavior)
         {
           Debug.Assert(mm != PwMergeMethod.CreateNewUuids);
 
@@ -904,7 +958,7 @@ namespace KeePassLib
                 peLocal.History.Add(PwEntryMergeUtil.CreateBackupCopyAt(peLocal, backupTime)); // Maintain at end
               }
 
-              if ((mm == PwMergeMethod.OverwriteIfNewer) || (mm == PwMergeMethod.Synchronize))
+              if (mm == PwMergeMethod.OverwriteIfNewer)
                 peLocal.AssignProperties(pe, false, false, false);
             }
             else if (modCmpSec < 0)
@@ -924,7 +978,7 @@ namespace KeePassLib
               byte[] localDigest = PwEntryMergeUtil.ComputeContentDigest(peLocal);
               byte[] srcDigest = PwEntryMergeUtil.ComputeContentDigest(pe);
               bool srcWins = false;
-              if ((mm == PwMergeMethod.OverwriteIfNewer) || (mm == PwMergeMethod.Synchronize))
+              if (mm == PwMergeMethod.OverwriteIfNewer)
               {
                 srcWins = PwEntryMergeUtil.CompareDigestsUnsigned(srcDigest, localDigest) > 0;
               }
@@ -994,6 +1048,30 @@ namespace KeePassLib
 
       MergeInCustomIcons(pdSource, dDel);
       Debug.Assert(m_vDeletedObjects.UCount == (uint)dDel.Count);
+
+      if (mm == PwMergeMethod.Synchronize)
+      {
+        // Normalize surviving one-sided entries (local-only or remote-only) per
+        // rules/merge.md Section 6.2 (#2 and #3) and Section 6.3.
+        EntryHandler ehOneSided = delegate (PwEntry pe)
+        {
+          if (!syncMergedEntryUuids!.Contains(pe.Uuid))
+          {
+            var planned = PwEntryMergeUtil.PlanSyncEntryHistory(
+                pe.LastModificationTime,
+                pe.History,
+                null,
+                null,
+                null,
+                loserFromRemote: false,
+                effectiveHistoryMaxItems,
+                effectiveHistoryMaxSize);
+            PwEntryMergeUtil.ApplySyncEntryHistory(pe, planned);
+          }
+          return true;
+        };
+        m_pgRootGroup.TraverseTree(TraversalMethod.PreOrder, null, ehOneSided);
+      }
 
       MaintainBackups();
 
@@ -1673,6 +1751,14 @@ namespace KeePassLib
       {
         m_dPublicCustomData.CopyTo(vdS);
         m_dPublicCustomData = vdS;
+      }
+
+      if (mm == PwMergeMethod.Synchronize)
+      {
+        m_nHistoryMaxItems = PwEntryMergeUtil.ResolveEffectiveHistoryLimit(
+            m_nHistoryMaxItems, pdSource.m_nHistoryMaxItems);
+        m_lHistoryMaxSize = PwEntryMergeUtil.ResolveEffectiveHistoryLimit(
+            m_lHistoryMaxSize, pdSource.m_lHistoryMaxSize);
       }
     }
 
