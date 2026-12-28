@@ -782,6 +782,28 @@ namespace KeePassLib
       // PwObjectPoolEx ppOrg = PwObjectPoolEx.FromGroup(pgOrgStructure);
       // PwObjectPoolEx ppSrc = PwObjectPoolEx.FromGroup(pgSrcStructure);
 
+      if (mm == PwMergeMethod.Synchronize)
+      {
+        // Reject duplicate entry UUIDs before building object pools or planning,
+        // matching rules/merge.md Section 7 #4 and preventing plan collisions or silent data loss.
+        void EnsureUniqueEntryUuids(PwGroup root, string sideLabel)
+        {
+          var seen = new HashSet<PwUuid>();
+          EntryHandler eh = delegate (PwEntry pe)
+          {
+            if (!seen.Add(pe.Uuid))
+            {
+              throw new InvalidOperationException(
+                  $"Cannot synchronize database: the {sideLabel} database contains duplicate entry UUIDs.");
+            }
+            return true;
+          };
+          root.TraverseTree(TraversalMethod.PreOrder, null, eh);
+        }
+        EnsureUniqueEntryUuids(m_pgRootGroup, "local");
+        EnsureUniqueEntryUuids(pdSource.RootGroup, "remote");
+      }
+
       PwObjectPoolEx ppOrg = PwObjectPoolEx.FromGroup(m_pgRootGroup);
       PwObjectPoolEx ppSrc = PwObjectPoolEx.FromGroup(pdSource.RootGroup);
 

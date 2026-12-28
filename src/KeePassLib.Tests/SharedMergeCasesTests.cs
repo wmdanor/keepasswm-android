@@ -808,6 +808,83 @@ namespace KeePassLibTests
       Assert.Equal(sigBeforeB, DatabaseStateSignature(localB));
     }
 
+    [Fact]
+    public void SyncMerge_DuplicateEntryUuidsRejectWithoutLeakingOrMutatingDatabase()
+    {
+      string dupId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      string otherId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      string delId = "cccccccccccccccccccccccccccccccc";
+      string dupBase64 = Convert.ToBase64String(ParseUuid(dupId).UuidBytes);
+
+      PwDatabase MakeBaseDb(int maxItems, long maxSize)
+      {
+        var db = new PwDatabase();
+        var key = new CompositeKey();
+        key.AddUserKey(new KcpPassword("synthetic-dup-key"));
+        db.New(new IOConnectionInfo(), key, "dup-db");
+        db.HistoryMaxItems = maxItems;
+        db.HistoryMaxSize = maxSize;
+        return db;
+      }
+
+      void AssertRejectsWithoutLeak(PwDatabase local, PwDatabase remote, string expectedSide)
+      {
+        string localBefore = DatabaseStateSignature(local);
+        string remoteBefore = DatabaseStateSignature(remote);
+        var ex = Assert.Throws<InvalidOperationException>(() => local.MergeIn(remote, PwMergeMethod.Synchronize, null));
+        Assert.Contains("duplicate entry UUIDs", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(expectedSide, ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(dupId, ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(dupBase64, ex.Message, StringComparison.Ordinal);
+        Assert.Equal(localBefore, DatabaseStateSignature(local));
+        Assert.Equal(remoteBefore, DatabaseStateSignature(remote));
+      }
+
+      // Case 1: Remote has two copies (newer + older) of an entry that also exists locally,
+      // plus another valid edit, a deletion tombstone, and different DB history limits.
+      PwDatabase local1 = MakeBaseDb(2, 500);
+      local1.RootGroup.AddEntry(BuildEntry(dupId, new ContentDto { Title = "Local-Base" }, 1766700001), true);
+      local1.RootGroup.AddEntry(BuildEntry(otherId, new ContentDto { Title = "Other-Local" }, 1766700001), true);
+      local1.RootGroup.AddEntry(BuildEntry(delId, new ContentDto { Title = "ToDelete" }, 1766700001), true);
+
+      PwDatabase remote1 = MakeBaseDb(10, 1000);
+      remote1.RootGroup.AddEntry(BuildEntry(dupId, new ContentDto { Title = "Remote-New" }, 1766700010), true);
+      remote1.RootGroup.AddEntry(BuildEntry(dupId, new ContentDto { Title = "Remote-Old" }, 1766700005), true);
+      remote1.RootGroup.AddEntry(BuildEntry(otherId, new ContentDto { Title = "Other-Remote-Newer" }, 1766700010), true);
+      remote1.DeletedObjects.Add(new PwDeletedObject(ParseUuid(delId), UnixSecondsToUtc(1766700010)));
+      AssertRejectsWithoutLeak(local1, remote1, "remote");
+
+      // Case 2: Local has two copies with distinct histories and remote is empty.
+      PwDatabase local2 = MakeBaseDb(10, 1000);
+      PwEntry localDupA = BuildEntry(dupId, new ContentDto { Title = "Local-A" }, 1766700010);
+      localDupA.History.Add(BuildEntry(dupId, new ContentDto { Title = "Local-A-Hist" }, 1766700002));
+      PwEntry localDupB = BuildEntry(dupId, new ContentDto { Title = "Local-B" }, 1766700005);
+      localDupB.History.Add(BuildEntry(dupId, new ContentDto { Title = "Local-B-Hist" }, 1766700003));
+      local2.RootGroup.AddEntry(localDupA, true);
+      local2.RootGroup.AddEntry(localDupB, true);
+      AssertRejectsWithoutLeak(local2, MakeBaseDb(10, 1000), "local");
+
+      // Case 3: Remote-only duplicate copies spread across root and a subgroup.
+      PwDatabase local3 = MakeBaseDb(10, 1000);
+      local3.RootGroup.AddEntry(BuildEntry(otherId, new ContentDto { Title = "Keep" }, 1766700001), true);
+      PwDatabase remote3 = MakeBaseDb(10, 1000);
+      PwGroup sub3 = new PwGroup(true, true) { Name = "Sub" };
+      remote3.RootGroup.AddGroup(sub3, true);
+      remote3.RootGroup.AddEntry(BuildEntry(dupId, new ContentDto { Title = "Remote-Root" }, 1766700010), true);
+      sub3.AddEntry(BuildEntry(dupId, new ContentDto { Title = "Remote-Sub" }, 1766700005), true);
+      AssertRejectsWithoutLeak(local3, remote3, "remote");
+
+      // Case 4: Local has duplicate copies across subgroups while remote holds a newer two-sided update.
+      PwDatabase local4 = MakeBaseDb(2, 500);
+      PwGroup sub4 = new PwGroup(true, true) { Name = "Sub" };
+      local4.RootGroup.AddGroup(sub4, true);
+      local4.RootGroup.AddEntry(BuildEntry(dupId, new ContentDto { Title = "Local-Root" }, 1766700001), true);
+      sub4.AddEntry(BuildEntry(dupId, new ContentDto { Title = "Local-Sub" }, 1766700002), true);
+      PwDatabase remote4 = MakeBaseDb(10, 1000);
+      remote4.RootGroup.AddEntry(BuildEntry(dupId, new ContentDto { Title = "Remote-Newer" }, 1766700010), true);
+      AssertRejectsWithoutLeak(local4, remote4, "local");
+    }
+
     // DTOs matching cases/merge/*.json schema (rules/merge.md Section 10)
     private sealed class FingerprintsFileDto
     {
