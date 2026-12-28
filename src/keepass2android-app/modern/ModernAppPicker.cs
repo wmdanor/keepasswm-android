@@ -23,6 +23,7 @@ using System.Threading.Tasks;
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Graphics;
 using Android.Graphics.Drawables;
 using Android.Views;
 using Android.Widget;
@@ -39,6 +40,19 @@ namespace keepass2android.modern
   public static class ModernAppPicker
   {
     private const int MaxCachedIcons = 64;
+    private const int IconCornerRadiusDp = 8;
+
+    /// <summary>
+    /// Clips an app icon to a rounded square so legacy sharp-square icons match adaptive icons
+    /// without altering already-rounded or transparent-corner icons.
+    /// </summary>
+    public static void ApplyRoundedIconOutline(ImageView iconView, float cornerRadiusPx)
+    {
+      iconView.SetScaleType(ImageView.ScaleType.FitCenter);
+      float clampedRadius = float.IsFinite(cornerRadiusPx) ? Math.Max(0f, cornerRadiusPx) : 0f;
+      iconView.OutlineProvider = new RoundedIconOutlineProvider(clampedRadius);
+      iconView.ClipToOutline = true;
+    }
 
     /// <summary>
     /// Returns true if Android reports a launch intent for <paramref name="packageName"/>.
@@ -69,7 +83,9 @@ namespace keepass2android.modern
           PrivilegedAppsAllowlist.GetAppLabel(context, packageName),
           packageName);
       BindText(row, new AppChoice(label, packageName));
-      row.FindViewById<ImageView>(Resource.Id.app_row_icon)!.SetImageDrawable(LoadIcon(context, packageName));
+      var iconView = row.FindViewById<ImageView>(Resource.Id.app_row_icon)!;
+      ApplyRoundedIconOutline(iconView, ModernUiWidgets.Dp(context, IconCornerRadiusDp));
+      iconView.SetImageDrawable(LoadIcon(context, packageName));
       return row;
     }
 
@@ -79,24 +95,40 @@ namespace keepass2android.modern
     public static Dialog Show(Activity activity, Action<string> onPicked)
     {
       int pad = ModernUiWidgets.Dp(activity, 16);
+      int gap = ModernUiWidgets.Dp(activity, 12);
+      int listEdgePad = ModernUiWidgets.Dp(activity, 8);
+      int dividerHeight = Math.Max(1, ModernUiWidgets.Dp(activity, 1));
+      Color dividerColor = ModernUiWidgets.ColorToken(activity, Resource.Color.modern_divider);
+
       var content = new LinearLayout(activity) { Orientation = Orientation.Vertical };
-      content.SetPadding(pad, pad / 2, pad, 0);
+      content.SetPadding(0, gap, 0, 0);
 
       var search = ModernUiWidgets.CreateInputBox(
           activity, string.Empty, activity.GetString(Resource.String.modern_app_picker_search));
       search.InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextFlagNoSuggestions;
-      content.AddView(search, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+      var searchLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent);
+      searchLp.SetMargins(pad, 0, pad, gap);
+      content.AddView(search, searchLp);
+
+      content.AddView(CreateHairlineDivider(activity, dividerColor, dividerHeight));
 
       var status = new TextView(activity) { Text = activity.GetString(Resource.String.modern_app_picker_loading), TextSize = 13f };
       status.SetTextColor(ModernUiWidgets.ColorToken(activity, Resource.Color.modern_text_secondary));
-      status.SetPadding(0, pad / 2, 0, pad / 2);
+      status.SetPadding(pad, gap, pad, gap);
       content.AddView(status);
 
       var list = new RecyclerView(activity);
       list.SetLayoutManager(new LinearLayoutManager(activity));
+      list.SetPadding(pad, 0, pad, 0);
+      list.SetClipToPadding(false);
+      list.VerticalFadingEdgeEnabled = true;
+      list.SetFadingEdgeLength(ModernUiWidgets.Dp(activity, 16));
+      list.AddItemDecoration(new EdgeSpaceDecoration(listEdgePad));
       // Keeps the dialog from jumping while the user types
       list.SetMinimumHeight(ModernUiWidgets.Dp(activity, 240));
       content.AddView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, 0, 1f));
+
+      content.AddView(CreateHairlineDivider(activity, dividerColor, dividerHeight));
 
       var dialog = new MaterialAlertDialogBuilder(activity)
           .SetTitle(Resource.String.modern_app_picker_title)!
@@ -314,6 +346,55 @@ namespace keepass2android.modern
       }
     }
 
+    private static View CreateHairlineDivider(Context context, Color color, int heightPx)
+    {
+      var divider = new View(context)
+      {
+        LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, heightPx)
+      };
+      divider.SetBackgroundColor(color);
+      return divider;
+    }
+
+    private sealed class RoundedIconOutlineProvider : ViewOutlineProvider
+    {
+      private readonly float _cornerRadiusPx;
+
+      public RoundedIconOutlineProvider(float cornerRadiusPx)
+      {
+        _cornerRadiusPx = cornerRadiusPx;
+      }
+
+      public override void GetOutline(View? view, Outline? outline)
+      {
+        if (view == null || outline == null || view.Width <= 0 || view.Height <= 0)
+          return;
+        float radius = Math.Min(_cornerRadiusPx, Math.Min(view.Width, view.Height) / 2f);
+        outline.SetRoundRect(0, 0, view.Width, view.Height, radius);
+      }
+    }
+
+    private sealed class EdgeSpaceDecoration : RecyclerView.ItemDecoration
+    {
+      private readonly int _verticalPadPx;
+
+      public EdgeSpaceDecoration(int verticalPadPx)
+      {
+        _verticalPadPx = verticalPadPx;
+      }
+
+      public override void GetItemOffsets(Rect outRect, View view, RecyclerView parent, RecyclerView.State state)
+      {
+        outRect.SetEmpty();
+        int pos = parent.GetChildAdapterPosition(view);
+        if (pos == RecyclerView.NoPosition)
+          return;
+        int count = state.ItemCount;
+        outRect.Top = pos == 0 ? _verticalPadPx : 0;
+        outRect.Bottom = pos == count - 1 ? _verticalPadPx : 0;
+      }
+    }
+
     private sealed class AppViewHolder : RecyclerView.ViewHolder
     {
       private volatile string? _packageName;
@@ -321,6 +402,7 @@ namespace keepass2android.modern
       public AppViewHolder(View view) : base(view)
       {
         Icon = view.FindViewById<ImageView>(Resource.Id.app_row_icon)!;
+        ApplyRoundedIconOutline(Icon, ModernUiWidgets.Dp(view.Context!, IconCornerRadiusDp));
       }
 
       public ImageView Icon { get; }
