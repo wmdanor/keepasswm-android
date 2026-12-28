@@ -241,6 +241,16 @@ namespace keepass2android
         return;
       }
 
+      if (PreDeleteValidator != null)
+      {
+        string preDeleteError = PreDeleteValidator();
+        if (preDeleteError != null)
+        {
+          Finish(false, preDeleteError);
+          return;
+        }
+      }
+
       List<PwGroup> touchedGroups = new List<PwGroup>();
       List<PwGroup> permanentlyDeletedGroups = new List<PwGroup>();
       PerformDelete(touchedGroups, permanentlyDeletedGroups);
@@ -260,18 +270,47 @@ namespace keepass2android
 
     public override void Run()
     {
-      if (Db == null || !System.Linq.Enumerable.Contains(App.OpenDatabases, Db))
-      {
-        Finish(false, "Cannot save changes. Database was closed or reloaded.");
-        return;
-      }
-
       StatusLogger.UpdateMessage(StatusMessage);
 
       List<PwGroup> touchedGroups = new List<PwGroup>();
       List<PwGroup> permanentlyDeletedGroups = new List<PwGroup>();
-      Android.Util.Log.Debug("KP2A", "Calling PerformDelete..");
-      PerformDelete(touchedGroups, permanentlyDeletedGroups);
+      string preDeleteError = null;
+
+      App.DatabasesBackgroundModificationLock.EnterReadLock();
+      try
+      {
+        lock (App.LiveDatabaseEditLock)
+        {
+          if (Db == null || !System.Linq.Enumerable.Contains(App.OpenDatabases, Db))
+          {
+            preDeleteError = "Cannot save changes. Database was closed or reloaded.";
+          }
+          else if (!Db.CanWrite)
+          {
+            preDeleteError = "Cannot save changes. File is read-only!";
+          }
+          else if (PreDeleteValidator != null)
+          {
+            preDeleteError = PreDeleteValidator();
+          }
+
+          if (preDeleteError == null)
+          {
+            Android.Util.Log.Debug("KP2A", "Calling PerformDelete..");
+            PerformDelete(touchedGroups, permanentlyDeletedGroups);
+          }
+        }
+      }
+      finally
+      {
+        App.DatabasesBackgroundModificationLock.ExitReadLock();
+      }
+
+      if (preDeleteError != null)
+      {
+        Finish(false, preDeleteError);
+        return;
+      }
 
       _operationFinishedHandler = new ActionOnOperationFinished(App, (success, message, context) =>
       {
@@ -305,6 +344,17 @@ namespace keepass2android
       save.Run();
 
 
+    }
+
+    /// <summary>
+    /// Optional validator executed atomically under <c>DatabasesBackgroundModificationLock</c> (read lock)
+    /// and <c>LiveDatabaseEditLock</c> immediately before <see cref="PerformDelete"/>.
+    /// Return <c>null</c> to proceed, or an error message to abort cleanly with zero mutations.
+    /// </summary>
+    public Func<string> PreDeleteValidator
+    {
+      get;
+      set;
     }
 
     public bool ShowDatabaseIocInStatus

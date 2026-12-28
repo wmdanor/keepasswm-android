@@ -27,6 +27,9 @@ namespace KeePassLibTests
       public HashSet<PwGroup> DirtyGroups { get; } = new HashSet<PwGroup>();
       public IEnumerable<Database> OpenDatabases => Databases;
       public bool SyncInBackgroundPreference => false;
+      public System.Threading.ReaderWriterLockSlim DatabasesBackgroundModificationLock { get; } =
+          new System.Threading.ReaderWriterLockSlim(System.Threading.LockRecursionPolicy.SupportsRecursion);
+      public object LiveDatabaseEditLock { get; } = new object();
 
       public string GetResourceString(UiStringKey key) => key.ToString();
       public IFileStorage GetFileStorage(IOConnectionInfo ioc) => null;

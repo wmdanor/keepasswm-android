@@ -2561,6 +2561,7 @@ namespace keepass2android.modern
               App.Kp2a.CurrentDb = chosen;
               _ioc = chosen.Ioc;
               _currentFolder = chosen.Root;
+              _browseRootScrollState.Clear();
               _browseDrillKind = BrowseDrillKind.Root;
               _browseExtraHealthMode = ExtraHealthFilterMode.None;
               _itemsChipKind = ModernFilterKind.AllItems;

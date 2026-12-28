@@ -141,6 +141,8 @@ namespace keepass2android
     bool SyncInBackgroundPreference { get; }
     Database TryFindDatabaseForElement(IStructureItem element);
     Database FindDatabaseForElement(IStructureItem element);
+    System.Threading.ReaderWriterLockSlim DatabasesBackgroundModificationLock { get; }
+    object LiveDatabaseEditLock { get; }
   }
 
   public class Database

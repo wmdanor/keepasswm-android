@@ -1868,14 +1868,16 @@ namespace keepass2android.modern
       OnOperationFinishedHandler updateFinished = movedParent
           ? new ActionOnOperationFinished(App.Kp2a, (success, message, context) =>
           {
-            if (!success && originalParent != null && App.Kp2a.CurrentDb == db)
+            if (!success && originalParent != null && App.Kp2a.OpenDatabases.Contains(db))
             {
               App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
               try
               {
                 lock (App.Kp2a.LiveDatabaseEditLock)
                 {
-                  if (targetEntry.ParentGroup != null
+                  if (db.EntriesById.TryGetValue(targetEntry.Uuid, out PwEntry? liveTarget)
+                      && ReferenceEquals(liveTarget, targetEntry)
+                      && targetEntry.ParentGroup != null
                       && !ReferenceEquals(targetEntry.ParentGroup, originalParent)
                       && db.GroupsById.TryGetValue(originalParent.Uuid, out PwGroup? liveOriginal)
                       && ReferenceEquals(liveOriginal, originalParent))

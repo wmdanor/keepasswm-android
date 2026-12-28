@@ -140,12 +140,14 @@ namespace keepass2android.modern
           .Create();
 
       var adapter = new FolderAdapter(activity, db, groupById);
+      bool picked = false;
       adapter.ItemClick += choice =>
       {
-        if (choice.IsCurrent)
+        if (picked || choice.IsCurrent)
           return;
         if (groupById.TryGetValue(choice.Id, out PwGroup? group) && group != null)
         {
+          picked = true;
           dialog.Dismiss();
           onPicked(group);
         }
@@ -178,7 +180,7 @@ namespace keepass2android.modern
     {
       visited.Add(group);
       string id = group.Uuid.ToHexString();
-      groupById[id] = group;
+      groupById.TryAdd(id, group);
 
       var children = new List<FolderTreeNode>();
       foreach (PwGroup child in group.Groups)

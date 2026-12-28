@@ -103,10 +103,10 @@ namespace keepass2android.modern
           .SetNegativeButton(Android.Resource.String.Cancel, (s, e) => { })!
           .SetPositiveButton(positiveRes, (s, e) =>
           {
-            DeleteMultipleItemsFromOneDatabase? deleteOp = null;
+            string abortedMsg = activity.GetString(Resource.String.modern_delete_aborted_changed);
             bool actuallyRecycled = false;
-            bool abortedChanged = false;
 
+            DeleteMultipleItemsFromOneDatabase? deleteOp = null;
             App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
             try
             {
@@ -115,12 +115,7 @@ namespace keepass2android.modern
                 if (App.Kp2a.CurrentDb != db || !App.Kp2a.DatabaseIsUnlocked || !db.CanWrite)
                   return;
 
-                bool allItemsStillLive = AreAllItemsLiveInDatabase(db, items);
-                DeleteActionMode liveMode = allItemsStillLive
-                    ? ResolveDeleteMode(db, items)
-                    : DeleteActionMode.DeletePermanently;
-
-                DeleteMultipleItemsFromOneDatabase candidate = new DeleteMultipleItemsFromOneDatabase(
+                deleteOp = new DeleteMultipleItemsFromOneDatabase(
                     activity,
                     db,
                     items,
@@ -144,7 +139,10 @@ namespace keepass2android.modern
                         }
                         else if (!string.IsNullOrEmpty(msg))
                         {
-                          App.Kp2a.ShowMessage(activity, msg, MessageSeverity.Error);
+                          MessageSeverity severity = string.Equals(msg, abortedMsg, StringComparison.Ordinal)
+                              ? MessageSeverity.Warning
+                              : MessageSeverity.Error;
+                          App.Kp2a.ShowMessage(activity, msg, severity);
                         }
 
                         onFinished(success, msg, actuallyRecycled ? DeleteActionMode.MoveToRecycleBin : DeleteActionMode.DeletePermanently);
@@ -156,27 +154,27 @@ namespace keepass2android.modern
                   DeletePermanently = (mode == DeleteActionMode.DeletePermanently)
                 };
 
-                if (!RecycleBinHelper.CanSafelyExecuteConfirmedDelete(mode, liveMode, candidate.CanRecycle, allItemsStillLive))
+                deleteOp.PreDeleteValidator = () =>
                 {
-                  abortedChanged = true;
-                }
-                else
-                {
-                  actuallyRecycled = !candidate.DeletePermanently && candidate.CanRecycle;
-                  deleteOp = candidate;
-                }
+                  if (App.Kp2a.CurrentDb != db || !App.Kp2a.DatabaseIsUnlocked || !db.CanWrite)
+                    return abortedMsg;
+
+                  bool allItemsStillLive = AreAllItemsLiveInDatabase(db, items);
+                  DeleteActionMode liveMode = allItemsStillLive
+                      ? ResolveDeleteMode(db, items)
+                      : DeleteActionMode.DeletePermanently;
+
+                  if (!RecycleBinHelper.CanSafelyExecuteConfirmedDelete(mode, liveMode, deleteOp.CanRecycle, allItemsStillLive))
+                    return abortedMsg;
+
+                  actuallyRecycled = !deleteOp.DeletePermanently && deleteOp.CanRecycle;
+                  return null;
+                };
               }
             }
             finally
             {
               App.Kp2a.DatabasesBackgroundModificationLock.ExitReadLock();
-            }
-
-            if (abortedChanged)
-            {
-              App.Kp2a.ShowMessage(activity, Resource.String.modern_delete_aborted_changed, MessageSeverity.Warning);
-              onFinished(false, null, mode);
-              return;
             }
 
             if (deleteOp != null)
@@ -223,24 +221,52 @@ namespace keepass2android.modern
       if (!db.CanWrite)
         return null;
 
-      PwGroup? bin = ModernTemplateDbAdapter.GetRecycleBinGroup(db);
-      if (bin == null || !RecycleBinHelper.HasRecycleBinContent((int)bin.Entries.UCount, (int)bin.Groups.UCount))
-        return null;
+      var quotedDirectGroupIds = new HashSet<PwUuid>();
+      var quotedDirectEntryIds = new HashSet<PwUuid>();
+      var quotedAllGroupIds = new HashSet<PwUuid>();
+      var quotedAllEntryIds = new HashSet<PwUuid>();
+      int totalEntries;
+      int totalFolders;
 
-      var quotedGroupIds = new HashSet<PwUuid>();
-      foreach (PwGroup subGroup in bin.Groups)
+      App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
+      try
       {
-        if (subGroup != null)
-          quotedGroupIds.Add(subGroup.Uuid);
+        lock (App.Kp2a.LiveDatabaseEditLock)
+        {
+          PwGroup? bin = ModernTemplateDbAdapter.GetRecycleBinGroup(db);
+          if (bin == null || !RecycleBinHelper.HasRecycleBinContent((int)bin.Entries.UCount, (int)bin.Groups.UCount))
+            return null;
+
+          foreach (PwGroup subGroup in bin.Groups)
+          {
+            if (subGroup != null)
+              quotedDirectGroupIds.Add(subGroup.Uuid);
+          }
+          foreach (PwEntry entry in bin.Entries)
+          {
+            if (entry != null)
+              quotedDirectEntryIds.Add(entry.Uuid);
+          }
+          foreach (PwGroup descGroup in bin.GetGroups(true))
+          {
+            if (descGroup != null)
+              quotedAllGroupIds.Add(descGroup.Uuid);
+          }
+          foreach (PwEntry descEntry in bin.GetEntries(true))
+          {
+            if (descEntry != null)
+              quotedAllEntryIds.Add(descEntry.Uuid);
+          }
+
+          totalEntries = quotedAllEntryIds.Count;
+          totalFolders = quotedAllGroupIds.Count;
+        }
       }
-      var quotedEntryIds = new HashSet<PwUuid>();
-      foreach (PwEntry entry in bin.Entries)
+      finally
       {
-        if (entry != null)
-          quotedEntryIds.Add(entry.Uuid);
+        App.Kp2a.DatabasesBackgroundModificationLock.ExitReadLock();
       }
 
-      CountRecycleBinContent(db, out int totalEntries, out int totalFolders);
       string message = RecycleBinHelper.FormatEmptyRecycleBinMessage(totalEntries, totalFolders);
 
       var dialog = new MaterialAlertDialogBuilder(activity)
@@ -249,7 +275,10 @@ namespace keepass2android.modern
           .SetNegativeButton(Android.Resource.String.Cancel, (s, e) => { })!
           .SetPositiveButton(Resource.String.modern_empty_recycle_bin, (s, e) =>
           {
-            List<IStructureItem> elementsToDelete = new List<IStructureItem>();
+            string abortedMsg = activity.GetString(Resource.String.modern_delete_aborted_changed);
+            DeleteMultipleItemsFromOneDatabase? deleteOp = null;
+            bool nothingLeft = false;
+
             App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
             try
             {
@@ -262,10 +291,11 @@ namespace keepass2android.modern
                 if (liveBin == null)
                   return;
 
+                var elementsToDelete = new List<IStructureItem>();
                 foreach (PwGroup subGroup in liveBin.Groups)
                 {
                   if (subGroup != null
-                      && quotedGroupIds.Contains(subGroup.Uuid)
+                      && quotedDirectGroupIds.Contains(subGroup.Uuid)
                       && db.GroupsById.TryGetValue(subGroup.Uuid, out PwGroup? liveGroup)
                       && ReferenceEquals(liveGroup, subGroup))
                   {
@@ -275,12 +305,88 @@ namespace keepass2android.modern
                 foreach (PwEntry entry in liveBin.Entries)
                 {
                   if (entry != null
-                      && quotedEntryIds.Contains(entry.Uuid)
+                      && quotedDirectEntryIds.Contains(entry.Uuid)
                       && db.EntriesById.TryGetValue(entry.Uuid, out PwEntry? liveEntry)
                       && ReferenceEquals(liveEntry, entry))
                   {
                     elementsToDelete.Add(entry);
                   }
+                }
+
+                if (elementsToDelete.Count == 0)
+                {
+                  nothingLeft = true;
+                }
+                else
+                {
+                  deleteOp = new DeleteMultipleItemsFromOneDatabase(
+                      activity,
+                      db,
+                      elementsToDelete,
+                      new ActionOnOperationFinished(App.Kp2a, (success, msg, ctx) =>
+                      {
+                        activity.RunOnUiThread(() =>
+                        {
+                          if (activity.IsFinishing || activity.IsDestroyed)
+                            return;
+
+                          if (success)
+                          {
+                            App.Kp2a.ShowMessage(activity, Resource.String.modern_recycle_bin_emptied, MessageSeverity.Info);
+                          }
+                          else if (!string.IsNullOrEmpty(msg))
+                          {
+                            MessageSeverity severity = string.Equals(msg, abortedMsg, StringComparison.Ordinal)
+                                ? MessageSeverity.Warning
+                                : MessageSeverity.Error;
+                            App.Kp2a.ShowMessage(activity, msg, severity);
+                          }
+
+                          onFinished(success, msg);
+                        });
+                      }),
+                      App.Kp2a)
+                  {
+                    ShowDatabaseIocInStatus = false,
+                    DeletePermanently = true
+                  };
+
+                  deleteOp.PreDeleteValidator = () =>
+                  {
+                    if (App.Kp2a.CurrentDb != db || !App.Kp2a.DatabaseIsUnlocked || !db.CanWrite)
+                      return abortedMsg;
+
+                    PwGroup? currentBin = ModernTemplateDbAdapter.GetRecycleBinGroup(db);
+                    if (currentBin == null)
+                      return abortedMsg;
+
+                    if (!AreAllItemsLiveInDatabase(db, elementsToDelete))
+                      return abortedMsg;
+
+                    foreach (IStructureItem item in elementsToDelete)
+                    {
+                      // Abort if any item was restored out of Recycle Bin concurrently.
+                      if (!ReferenceEquals(item.ParentGroup, currentBin))
+                        return abortedMsg;
+
+                      if (item is PwGroup subGroup)
+                      {
+                        // Abort if a concurrent sync moved unquoted items into a quoted recycled folder.
+                        foreach (PwGroup descGroup in subGroup.GetGroups(true))
+                        {
+                          if (descGroup != null && !quotedAllGroupIds.Contains(descGroup.Uuid))
+                            return abortedMsg;
+                        }
+                        foreach (PwEntry descEntry in subGroup.GetEntries(true))
+                        {
+                          if (descEntry != null && !quotedAllEntryIds.Contains(descEntry.Uuid))
+                            return abortedMsg;
+                        }
+                      }
+                    }
+
+                    return null;
+                  };
                 }
               }
             }
@@ -289,38 +395,14 @@ namespace keepass2android.modern
               App.Kp2a.DatabasesBackgroundModificationLock.ExitReadLock();
             }
 
-            if (elementsToDelete.Count == 0)
+            if (nothingLeft)
             {
               onFinished(true, null);
               return;
             }
 
-            var deleteOp = new DeleteMultipleItemsFromOneDatabase(
-                activity,
-                db,
-                elementsToDelete,
-                new ActionOnOperationFinished(App.Kp2a, (success, msg, ctx) =>
-                {
-                  activity.RunOnUiThread(() =>
-                  {
-                    if (activity.IsFinishing || activity.IsDestroyed)
-                      return;
-
-                    if (success)
-                      App.Kp2a.ShowMessage(activity, Resource.String.modern_recycle_bin_emptied, MessageSeverity.Info);
-                    else if (!string.IsNullOrEmpty(msg))
-                      App.Kp2a.ShowMessage(activity, msg, MessageSeverity.Error);
-
-                    onFinished(success, msg);
-                  });
-                }),
-                App.Kp2a)
-            {
-              ShowDatabaseIocInStatus = false,
-              DeletePermanently = true
-            };
-
-            new BlockingOperationStarter(App.Kp2a, deleteOp).Run();
+            if (deleteOp != null)
+              new BlockingOperationStarter(App.Kp2a, deleteOp).Run();
           })!
           .Create();
 

@@ -37,13 +37,17 @@ namespace KeePassLibTests
       {
       }
 
-      public IEnumerable<Database> OpenDatabases => Array.Empty<Database>();
+      public List<Database> OpenDatabaseList { get; } = new List<Database>();
+      public IEnumerable<Database> OpenDatabases => OpenDatabaseList;
       public HashSet<PwGroup> DirtyGroups { get; } = new HashSet<PwGroup>();
       public void ScheduleBackgroundSave(Database db, bool showIoc) { }
       public void Lock(bool allowQuickUnlock, bool lockWasTriggeredByTimeout) { }
       public bool SyncInBackgroundPreference => false;
       public Database TryFindDatabaseForElement(KeePassLib.Interfaces.IStructureItem element) => null;
       public Database FindDatabaseForElement(KeePassLib.Interfaces.IStructureItem element) => null;
+      public System.Threading.ReaderWriterLockSlim DatabasesBackgroundModificationLock { get; } =
+          new System.Threading.ReaderWriterLockSlim(System.Threading.LockRecursionPolicy.SupportsRecursion);
+      public object LiveDatabaseEditLock { get; } = new object();
     }
 
     private sealed class TestDeleteRunnable : DeleteRunnable
@@ -778,6 +782,109 @@ namespace KeePassLibTests
         Assert.Equal(DateTimeKind.Utc, target.EntryTemplatesGroupChanged.Kind);
         Assert.Equal(newerUtc, target.EntryTemplatesGroupChanged);
       });
+    }
+
+    private sealed class RecordingDeleteRunnable : DeleteRunnable
+    {
+      private readonly PwEntry _entry;
+      public bool PerformDeleteCalled { get; private set; }
+
+      public RecordingDeleteRunnable(Database db, PwEntry entry, IKp2aApp app, OnOperationFinishedHandler handler)
+          : base(handler, app)
+      {
+        _entry = entry;
+        SetMembers(db);
+        DeletePermanently = true;
+      }
+
+      public override bool CanRecycle => false;
+      protected override UiStringKey QuestionRecycleResourceId => UiStringKey.AskDeletePermanentlyEntry;
+      protected override UiStringKey QuestionNoRecycleResourceId => UiStringKey.AskDeletePermanentlyEntryNoRecycle;
+      public override UiStringKey StatusMessage => UiStringKey.DeletingEntry;
+
+      protected override void PerformDelete(List<PwGroup> touchedGroups, List<PwGroup> permanentlyDeletedGroups)
+      {
+        PerformDeleteCalled = true;
+        DoDeleteEntry(_entry, touchedGroups);
+      }
+    }
+
+    [Fact]
+    public void DeleteRunnable_PreDeleteValidatorAndReadOnly_AbortBothBackgroundAndForegroundPathsWithZeroMutations()
+    {
+      PwDatabase pd = CreateDb();
+      PwEntry entry = CreateEntry(new PwUuid(true), "Guarded", FixedRootTime);
+      pd.RootGroup.AddEntry(entry, true);
+
+      var db = new Database
+      {
+        KpDatabase = pd,
+        Root = pd.RootGroup,
+        Ioc = pd.IOConnectionInfo,
+        CanWrite = true,
+      };
+      db.EntriesById[entry.Uuid] = entry;
+      db.Elements.Add(entry);
+
+      var app = new FakeKp2aApp();
+      app.OpenDatabaseList.Add(db);
+
+      // 1. PreDeleteValidator abort on RunInBackgroundSave
+      bool? bgSuccess = null;
+      string bgMsg = null;
+      var bgOp = new RecordingDeleteRunnable(db, entry, app, new ActionOnOperationFinished(app, (ok, msg, ctx) =>
+      {
+        bgSuccess = ok;
+        bgMsg = msg;
+      }))
+      {
+        PreDeleteValidator = () => "Vault changed while confirming."
+      };
+      bgOp.RunInBackgroundSave(app);
+
+      Assert.False(bgSuccess);
+      Assert.Equal("Vault changed while confirming.", bgMsg);
+      Assert.False(bgOp.PerformDeleteCalled);
+      Assert.Same(pd.RootGroup, entry.ParentGroup);
+      Assert.Empty(pd.DeletedObjects);
+
+      // 2. PreDeleteValidator abort on foreground Run() (verifies lock held during validator!)
+      bool? fgSuccess = null;
+      string fgMsg = null;
+      bool validatorSawReadLock = false;
+      var fgOp = new RecordingDeleteRunnable(db, entry, app, new ActionOnOperationFinished(app, (ok, msg, ctx) =>
+      {
+        fgSuccess = ok;
+        fgMsg = msg;
+      }))
+      {
+        PreDeleteValidator = () =>
+        {
+          validatorSawReadLock = app.DatabasesBackgroundModificationLock.IsReadLockHeld;
+          return "Concurrent restore detected.";
+        }
+      };
+      fgOp.Run();
+
+      Assert.True(validatorSawReadLock);
+      Assert.False(fgSuccess);
+      Assert.Equal("Concurrent restore detected.", fgMsg);
+      Assert.False(fgOp.PerformDeleteCalled);
+      Assert.Same(pd.RootGroup, entry.ParentGroup);
+      Assert.Empty(pd.DeletedObjects);
+
+      // 3. Read-only database abort on foreground Run()
+      db.CanWrite = false;
+      bool? roSuccess = null;
+      var roOp = new RecordingDeleteRunnable(db, entry, app, new ActionOnOperationFinished(app, (ok, msg, ctx) =>
+      {
+        roSuccess = ok;
+      }));
+      roOp.Run();
+
+      Assert.False(roSuccess);
+      Assert.False(roOp.PerformDeleteCalled);
+      Assert.Empty(pd.DeletedObjects);
     }
   }
 }
