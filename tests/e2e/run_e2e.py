@@ -670,8 +670,8 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
         )
         self.assertRegex(
             version_footer.text,
-            r"Merge check: 0 syncs, 0 differences",
-            f"Expected initial merge shadow check counter in Tools footer, got: {version_footer.text!r}",
+            r"Merge check: [1-9]\d* syncs?, 0 differences",
+            f"Expected >=1 verified merge syncs with 0 differences after test_05 edits, got: {version_footer.text!r}",
         )
 
         # Android's own preview of the copied text covers the Items tab for some seconds
