@@ -553,10 +553,24 @@ namespace keepass2android.modern
 
       if (!string.IsNullOrWhiteSpace(url))
       {
-        var btn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_url), isPrimary: false);
-        btn.Click += (s, e) => LaunchUrlSafe(url);
-        flow.AddView(btn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
-        any = true;
+        string? appPackage = EntryLinkMatcher.GetPackageName(url.Trim());
+        if (!string.IsNullOrEmpty(appPackage))
+        {
+          if (ModernAppPicker.CanLaunchApp(_activity, appPackage))
+          {
+            var btn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_app), isPrimary: false);
+            btn.Click += (s, e) => LaunchUrlSafe(EntryLinkMatcher.AndroidAppScheme + appPackage);
+            flow.AddView(btn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
+            any = true;
+          }
+        }
+        else
+        {
+          var btn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_url), isPrimary: false);
+          btn.Click += (s, e) => LaunchUrlSafe(url);
+          flow.AddView(btn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
+          any = true;
+        }
       }
 
       if (!any)
@@ -857,6 +871,15 @@ namespace keepass2android.modern
         string displayLabel = (isSshKey && isPasswordField) ? "Passphrase" : field.Label;
         bool isSshFingerprint = isSshKey && string.Equals(field.Key, ModernSshKeyHelper.FingerprintField, StringComparison.Ordinal);
         bool isSshPublicKey = isSshKey && string.Equals(field.Key, ModernSshKeyHelper.PublicKeyField, StringComparison.Ordinal);
+
+        // An entry which was created for an app has the app as its main URL
+        string? packageName = isUrl && !field.IsProtected ? EntryLinkMatcher.GetPackageName(displayValue.Trim()) : null;
+        if (!string.IsNullOrEmpty(packageName))
+        {
+          AddAppRow(card, displayLabel, packageName);
+          addedFirst = true;
+          continue;
+        }
 
         AddFieldRow(
             card,
@@ -1191,7 +1214,10 @@ namespace keepass2android.modern
         string label = link.IsApp
             ? _activity.GetString(link.IsVerifiedApp ? Resource.String.modern_link_app_verified : Resource.String.modern_link_app)
             : EntryLinkFields.GetCustomLabel(link.Key) ?? _activity.GetString(Resource.String.modern_link_website);
-        AddFieldRow(card, label, link.Value, link.IsProtected, isUrl: !link.IsApp && !link.IsProtected);
+        if (link.IsApp && !link.IsProtected)
+          AddAppRow(card, label, link.Value);
+        else
+          AddFieldRow(card, label, link.Value, link.IsProtected, isUrl: !link.IsApp && !link.IsProtected);
       }
 
       host.AddView(card, CardLayoutParams());
@@ -1406,6 +1432,28 @@ namespace keepass2android.modern
       row.AddView(v);
 
       parent.AddView(row);
+    }
+
+    private void AddAppRow(LinearLayout parent, string label, string packageName)
+    {
+      var block = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
+      block.SetPadding(0, Dp(8), 0, 0);
+
+      var lbl = new TextView(_activity) { Text = label, TextSize = 12f };
+      lbl.SetTypeface(null, TypefaceStyle.Bold);
+      lbl.SetTextColor(ColorToken(Resource.Color.modern_text_secondary));
+      block.AddView(lbl);
+
+      var row = ModernAppPicker.CreateAppRow(_activity, packageName);
+      // Null if the app isn't installed
+      if (ModernAppPicker.CanLaunchApp(_activity, packageName))
+      {
+        var openBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_app), isPrimary: false);
+        openBtn.Click += (s, e) => LaunchUrlSafe(EntryLinkMatcher.AndroidAppScheme + packageName);
+        row.AddView(openBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(6) });
+      }
+      block.AddView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+      parent.AddView(block);
     }
 
     private void AddFieldRow(

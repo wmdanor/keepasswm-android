@@ -46,7 +46,7 @@ EDITED_TITLE = "Delta Edited Entry"
 KEPT_TITLE = "Delta Kept Entry"
 SECOND_QUICK_TITLE = "Beta Quick Edited"
 LAST_TITLE = "Delta Last Entry"
-LINK_HINT = "https://example.com or androidapp://com.example.app"
+LINK_HINT = "https://example.com"
 REMOVE_LINK = "Remove website or app"
 # More than fits into three lines of a message
 INVALID_LONG_URL = "https://exa mple.test/" + "long" * 50
