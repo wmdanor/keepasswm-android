@@ -668,6 +668,11 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
             r"core \d+\.\d+\.\d+ \(abi 1\)",
             f"Expected live keepasswm_core banner in Tools footer, got: {version_footer.text!r}",
         )
+        self.assertRegex(
+            version_footer.text,
+            r"Merge check: 0 syncs, 0 differences",
+            f"Expected initial merge shadow check counter in Tools footer, got: {version_footer.text!r}",
+        )
 
         # Android's own preview of the copied text covers the Items tab for some seconds
         deadline = time.monotonic() + 20
@@ -922,6 +927,18 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
         self.device.wait_for(text=LAST_TITLE, timeout=40.0, description="Edit after the password change")
         self.device.wait_for(text=SECOND_QUICK_TITLE, timeout=15.0)
         self.device.wait_for(text=ALPHA_TITLE, timeout=10.0)
+
+        # Verify Layer 5 side-by-side shadow check ran during the real sync merges with 0 differences
+        self.device.tap(short_id="nav_modern_tools", timeout=10.0, description="Tools tab after real merges")
+        version_footer = self.device.scroll_to_find(
+            short_id="modern_tools_version_label",
+            max_swipes=5,
+        )
+        self.assertRegex(
+            version_footer.text,
+            r"Merge check: [1-9]\d* syncs?, 0 differences",
+            f"Expected >=1 verified merge syncs with 0 differences after real merges, got: {version_footer.text!r}",
+        )
         self._assert_no_fatal_crashes()
 
 

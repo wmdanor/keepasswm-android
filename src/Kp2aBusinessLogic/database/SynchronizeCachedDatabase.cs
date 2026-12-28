@@ -523,6 +523,7 @@ namespace keepass2android
         return;
 
       var mergedPaths = new List<string>();
+      var shadowResults = new List<KeePassLib.KeepasswmCore.ShadowComparisonResult>();
       _modificationWatcher?.BeforeModifyDatabases();
       try
       {
@@ -530,8 +531,10 @@ namespace keepass2android
         {
           try
           {
-            _database.MergeOtherVersion(new MemoryStream(File.ReadAllBytes(path)), true);
+            _database.MergeOtherVersion(new MemoryStream(File.ReadAllBytes(path)), true, out var shadowResult);
             mergedPaths.Add(path);
+            if (shadowResult != null)
+              shadowResults.Add(shadowResult);
           }
           catch (Exception e)
           {
@@ -558,6 +561,11 @@ namespace keepass2android
       foreach (string path in mergedPaths)
       {
         File.Delete(path);
+      }
+
+      foreach (var shadowResult in shadowResults)
+      {
+        KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
       }
 
       // An entered password was right for at least one copy, even if another copy needs a different one.

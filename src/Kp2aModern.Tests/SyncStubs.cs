@@ -485,6 +485,15 @@ namespace keepass2android
 
     public void MergeOtherVersion(Stream otherVersion, bool ownKeyWinsTie = false)
     {
+      MergeOtherVersion(otherVersion, ownKeyWinsTie, out _);
+    }
+
+    public void MergeOtherVersion(
+        Stream otherVersion,
+        bool ownKeyWinsTie,
+        out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
+    {
+      shadowResult = null;
       var other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
       Lines.UnionWith(other.Lines);
       if (!UsesKeyOf(other, ownKeyWinsTie))

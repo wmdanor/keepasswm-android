@@ -370,10 +370,51 @@ namespace keepass2android
     /// </summary>
     public void MergeOtherVersion(Stream otherVersion, bool ownKeyWinsTie = false)
     {
+      MergeOtherVersion(otherVersion, ownKeyWinsTie, out _);
+    }
+
+    /// <summary>
+    /// Merges another version of this database into this one while running a read-only
+    /// side-by-side shadow check against Rust <c>keepasswm_core</c> <c>merge.plan</c> (v1).
+    /// C# <see cref="MasterKeyUtil.Merge"/> remains 100% authoritative; any shadow error is
+    /// caught cleanly and never alters or fails the real merge.
+    /// </summary>
+    public void MergeOtherVersion(
+        Stream otherVersion,
+        bool ownKeyWinsTie,
+        out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
+    {
+      shadowResult = null;
       CompositeKey ownKey = KpDatabase.MasterKey;
-      MasterKeyUtil.Merge(KpDatabase, OpenOtherVersion(otherVersion, ownKeyWinsTie), ownKeyWinsTie);
+      PwDatabase other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+
+      KeePassLib.KeepasswmCore.PreMergeSnapshot? pre = null;
+      try
+      {
+        pre = KeePassLib.KeepasswmCore.MergeShadowCheck.CapturePreMerge(KpDatabase, other);
+      }
+      catch (Exception)
+      {
+        // Shadow pre-capture must never break or throw out of a real sync merge.
+        shadowResult = KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateCoreError();
+      }
+
+      MasterKeyUtil.Merge(KpDatabase, other, ownKeyWinsTie);
       if (KpDatabase.MasterKey != ownKey)
         OtherVersion.RememberMasterKey(ownKey);
+
+      if (pre != null)
+      {
+        try
+        {
+          shadowResult = KeePassLib.KeepasswmCore.MergeShadowCheck.RunShadowCheck(pre, KpDatabase);
+        }
+        catch (Exception)
+        {
+          // Shadow comparison must never break or throw out of a real sync merge.
+          shadowResult = KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateCoreError();
+        }
+      }
     }
 
     public void SaveData(IFileStorage fileStorage)
