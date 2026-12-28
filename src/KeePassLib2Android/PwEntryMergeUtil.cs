@@ -738,12 +738,26 @@ namespace KeePassLib
         items[i] = (i, ToUnixEpochSecondsUtc(pe.LastModificationTime), pe);
       }
 
+      var cachedDigests = new byte[]?[count];
+      byte[] GetCachedDigest(int index, PwEntry entry)
+      {
+        byte[]? digest = cachedDigests[index];
+        if (digest == null)
+        {
+          digest = ComputeContentDigest(entry);
+          cachedDigests[index] = digest;
+        }
+        return digest;
+      }
+
       Array.Sort(items, (x, y) =>
       {
         int secCmp = y.Sec.CompareTo(x.Sec);
         if (secCmp != 0)
           return secCmp;
-        int digestCmp = CompareBytesUnsigned(ComputeContentDigest(y.Entry), ComputeContentDigest(x.Entry));
+        int digestCmp = CompareBytesUnsigned(
+            GetCachedDigest(y.Index, y.Entry),
+            GetCachedDigest(x.Index, x.Entry));
         return digestCmp != 0 ? digestCmp : y.Index.CompareTo(x.Index);
       });
 

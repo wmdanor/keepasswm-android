@@ -754,6 +754,60 @@ namespace KeePassLibTests
       Assert.Equal("Skew", mergedRemoteOnly.History.GetAt(1).Strings.ReadSafe(PwDefs.TitleField));
     }
 
+    [Fact]
+    public void SyncMerge_MultiEntryAndOneSidedMinTimeRejectionLeavesDatabaseUntouched()
+    {
+      string id1 = "11111111111111111111111111111111";
+      string id2 = "22222222222222222222222222222222";
+      string id3 = "33333333333333333333333333333333";
+      string id4 = "44444444444444444444444444444444";
+
+      PwDatabase MakeBaseDb(int maxItems, long maxSize)
+      {
+        var db = new PwDatabase();
+        var key = new CompositeKey();
+        key.AddUserKey(new KcpPassword("synthetic-atomic-key"));
+        db.New(new IOConnectionInfo(), key, "atomic-db");
+        db.HistoryMaxItems = maxItems;
+        db.HistoryMaxSize = maxSize;
+        return db;
+      }
+
+      // Case A: Later two-sided entry triggers MIN_TIME clamp rejection after an earlier valid entry,
+      // a deletion tombstone, and different DB limits.
+      PwDatabase localA = MakeBaseDb(2, 500);
+      localA.RootGroup.AddEntry(BuildEntry(id1, new ContentDto { Title = "Local-1" }, 1766700100), true);
+      localA.RootGroup.AddEntry(BuildEntry(id2, new ContentDto { Title = "MinTime-Local" }, PwEntryMergeUtil.MinUnixTimeSeconds), true);
+      localA.RootGroup.AddEntry(BuildEntry(id3, new ContentDto { Title = "ToDelete" }, 1766700100), true);
+
+      PwDatabase remoteA = MakeBaseDb(10, 1000);
+      remoteA.RootGroup.AddEntry(BuildEntry(id1, new ContentDto { Title = "Remote-1-Newer" }, 1766700200), true);
+      remoteA.RootGroup.AddEntry(BuildEntry(id2, new ContentDto { Title = "MinTime-Remote" }, PwEntryMergeUtil.MinUnixTimeSeconds), true);
+      remoteA.RootGroup.AddEntry(BuildEntry(id4, new ContentDto { Title = "Remote-New" }, 1766700200), true);
+      remoteA.DeletedObjects.Add(new PwDeletedObject(ParseUuid(id3), UnixSecondsToUtc(1766700200)));
+
+      string sigBeforeA = DatabaseStateSignature(localA);
+      Assert.Throws<InvalidOperationException>(() => localA.MergeIn(remoteA, PwMergeMethod.Synchronize, null));
+      Assert.Equal(sigBeforeA, DatabaseStateSignature(localA));
+
+      // Case B: One-sided remote entry at MIN_TIME with history at MIN_TIME rejects atomically
+      // without applying earlier two-sided edits, deletions, or DB history limit changes.
+      PwDatabase localB = MakeBaseDb(2, 500);
+      localB.RootGroup.AddEntry(BuildEntry(id1, new ContentDto { Title = "Local-1" }, 1766700100), true);
+      localB.RootGroup.AddEntry(BuildEntry(id3, new ContentDto { Title = "ToDelete" }, 1766700100), true);
+
+      PwDatabase remoteB = MakeBaseDb(10, 1000);
+      remoteB.RootGroup.AddEntry(BuildEntry(id1, new ContentDto { Title = "Remote-1-Newer" }, 1766700200), true);
+      PwEntry badRemoteOnly = BuildEntry(id4, new ContentDto { Title = "Bad-Remote-Only" }, PwEntryMergeUtil.MinUnixTimeSeconds);
+      badRemoteOnly.History.Add(BuildEntry(id4, new ContentDto { Title = "Bad-Hist" }, PwEntryMergeUtil.MinUnixTimeSeconds));
+      remoteB.RootGroup.AddEntry(badRemoteOnly, true);
+      remoteB.DeletedObjects.Add(new PwDeletedObject(ParseUuid(id3), UnixSecondsToUtc(1766700200)));
+
+      string sigBeforeB = DatabaseStateSignature(localB);
+      Assert.Throws<InvalidOperationException>(() => localB.MergeIn(remoteB, PwMergeMethod.Synchronize, null));
+      Assert.Equal(sigBeforeB, DatabaseStateSignature(localB));
+    }
+
     // DTOs matching cases/merge/*.json schema (rules/merge.md Section 10)
     private sealed class FingerprintsFileDto
     {

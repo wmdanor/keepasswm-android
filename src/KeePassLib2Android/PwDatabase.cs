@@ -787,14 +787,113 @@ namespace KeePassLib
 
       int effectiveHistoryMaxItems = 0;
       long effectiveHistoryMaxSize = 0;
-      HashSet<PwUuid>? syncMergedEntryUuids = null;
+      Dictionary<PwUuid, (bool SrcWins, List<(long AssignedTimeSec, PwEntry Entry)> PlannedHistory)>? preplannedTwoSided = null;
+      Dictionary<PwUuid, List<(long AssignedTimeSec, PwEntry Entry)>>? preplannedOneSided = null;
       if (mm == PwMergeMethod.Synchronize)
       {
         effectiveHistoryMaxItems = PwEntryMergeUtil.ResolveEffectiveHistoryLimit(
             m_nHistoryMaxItems, pdSource.m_nHistoryMaxItems);
         effectiveHistoryMaxSize = PwEntryMergeUtil.ResolveEffectiveHistoryLimit(
             m_lHistoryMaxSize, pdSource.m_lHistoryMaxSize);
-        syncMergedEntryUuids = new HashSet<PwUuid>();
+
+        // Pure read-only pre-planning pass: validate and plan every two-sided and surviving
+        // one-sided entry BEFORE mutating any groups, entries, deletions, or DB properties,
+        // so MIN_TIME clamp/slot rejections leave `this` completely untouched (rules/merge.md Section 7).
+        var mergedDeletionTimes = new Dictionary<PwUuid, DateTime>();
+        void RecordDeletionTimes(PwObjectList<PwDeletedObject> list)
+        {
+          foreach (PwDeletedObject pdo in list)
+          {
+            if (!mergedDeletionTimes.TryGetValue(pdo.Uuid, out DateTime existing)
+                || pdo.DeletionTime > existing)
+            {
+              mergedDeletionTimes[pdo.Uuid] = pdo.DeletionTime;
+            }
+          }
+        }
+        RecordDeletionTimes(m_vDeletedObjects);
+        RecordDeletionTimes(pdSource.m_vDeletedObjects);
+
+        bool WillEntryBeDeleted(PwEntry entry)
+        {
+          return mergedDeletionTimes.TryGetValue(entry.Uuid, out DateTime delTime)
+              && TimeUtil.Compare(entry.LastModificationTime, delTime, true) < 0;
+        }
+
+        preplannedTwoSided = new Dictionary<PwUuid, (bool SrcWins, List<(long AssignedTimeSec, PwEntry Entry)> PlannedHistory)>();
+        preplannedOneSided = new Dictionary<PwUuid, List<(long AssignedTimeSec, PwEntry Entry)>>();
+
+        EntryHandler ehPlanSrc = delegate (PwEntry pe)
+        {
+          PwEntry? peLocal = ppOrg.GetItemByUuid(pe.Uuid) as PwEntry;
+          if (peLocal != null)
+          {
+            long localSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(peLocal.LastModificationTime);
+            long srcSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(pe.LastModificationTime);
+            byte[] localDigest = PwEntryMergeUtil.ComputeContentDigest(peLocal);
+            byte[] srcDigest = PwEntryMergeUtil.ComputeContentDigest(pe);
+            int digestCmp = PwEntryMergeUtil.CompareDigestsUnsigned(srcDigest, localDigest);
+            bool digestsEqual = (digestCmp == 0);
+            bool srcWins = (srcSec > localSec) || ((srcSec == localSec) && (digestCmp > 0));
+
+            DateTime winnerTime = srcWins ? pe.LastModificationTime : peLocal.LastModificationTime;
+            PwEntry? loserCandidate = null;
+            byte[]? loserDigest = null;
+            if (!digestsEqual)
+            {
+              PwEntry loserSource = srcWins ? peLocal : pe;
+              loserCandidate = PwEntryMergeUtil.CreateBackupCopyAt(
+                  loserSource, PwEntryMergeUtil.TruncateToUtcSeconds(loserSource.LastModificationTime));
+              loserDigest = srcWins ? localDigest : srcDigest;
+            }
+
+            var plannedHistory = PwEntryMergeUtil.PlanSyncEntryHistory(
+                winnerTime,
+                peLocal.History,
+                pe.History,
+                loserCandidate,
+                loserDigest,
+                loserFromRemote: !srcWins,
+                effectiveHistoryMaxItems,
+                effectiveHistoryMaxSize);
+
+            preplannedTwoSided[peLocal.Uuid] = (srcWins, plannedHistory);
+          }
+          else if (!WillEntryBeDeleted(pe))
+          {
+            var plannedHistory = PwEntryMergeUtil.PlanSyncEntryHistory(
+                pe.LastModificationTime,
+                localHistory: null,
+                remoteHistory: pe.History,
+                loserCandidate: null,
+                loserDigest: null,
+                loserFromRemote: false,
+                effectiveHistoryMaxItems,
+                effectiveHistoryMaxSize);
+            preplannedOneSided[pe.Uuid] = plannedHistory;
+          }
+          return true;
+        };
+        pdSource.RootGroup.TraverseTree(TraversalMethod.PreOrder, null, ehPlanSrc);
+
+        EntryHandler ehPlanLocal = delegate (PwEntry peLocal)
+        {
+          if (!preplannedTwoSided.ContainsKey(peLocal.Uuid) && !WillEntryBeDeleted(peLocal))
+          {
+            var plannedHistory = PwEntryMergeUtil.PlanSyncEntryHistory(
+                peLocal.LastModificationTime,
+                localHistory: peLocal.History,
+                remoteHistory: null,
+                loserCandidate: null,
+                loserDigest: null,
+                loserFromRemote: false,
+                effectiveHistoryMaxItems,
+                effectiveHistoryMaxSize);
+            preplannedOneSided[peLocal.Uuid] = plannedHistory;
+          }
+          return true;
+        };
+        m_pgRootGroup.TraverseTree(TraversalMethod.PreOrder, null, ehPlanLocal);
       }
 
       GroupHandler ghSrc = delegate (PwGroup pg)
@@ -884,45 +983,12 @@ namespace KeePassLib
         }
         else if (mm == PwMergeMethod.Synchronize)
         {
-          // Sync path follows rules/merge.md v1 Section 6.3:
-          // winner by (whole UTC second, unsigned kpwm-entry-digest-v1),
-          // distinct loser enters the history candidate pool without pre-shifting,
-          // clamped strictly below winner.time, then integrated max-digest heap sweep
-          // with greedy-skip kpwm-entry-size-v1 pruning.
-          long localSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(peLocal.LastModificationTime);
-          long srcSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(pe.LastModificationTime);
-          byte[] localDigest = PwEntryMergeUtil.ComputeContentDigest(peLocal);
-          byte[] srcDigest = PwEntryMergeUtil.ComputeContentDigest(pe);
-          int digestCmp = PwEntryMergeUtil.CompareDigestsUnsigned(srcDigest, localDigest);
-          bool digestsEqual = (digestCmp == 0);
-          bool srcWins = (srcSec > localSec) || ((srcSec == localSec) && (digestCmp > 0));
-
-          DateTime winnerTime = srcWins ? pe.LastModificationTime : peLocal.LastModificationTime;
-          PwEntry? loserCandidate = null;
-          byte[]? loserDigest = null;
-          if (!digestsEqual)
-          {
-            PwEntry loserSource = srcWins ? peLocal : pe;
-            loserCandidate = PwEntryMergeUtil.CreateBackupCopyAt(
-                loserSource, PwEntryMergeUtil.TruncateToUtcSeconds(loserSource.LastModificationTime));
-            loserDigest = srcWins ? localDigest : srcDigest;
-          }
-
-          var plannedHistory = PwEntryMergeUtil.PlanSyncEntryHistory(
-              winnerTime,
-              peLocal.History,
-              pe.History,
-              loserCandidate,
-              loserDigest,
-              loserFromRemote: !srcWins,
-              effectiveHistoryMaxItems,
-              effectiveHistoryMaxSize);
-
-          if (srcWins)
+          // Apply pre-validated sync plan computed before mutations began.
+          var plan = preplannedTwoSided![peLocal.Uuid];
+          if (plan.SrcWins)
             peLocal.AssignProperties(pe, false, false, false);
 
-          PwEntryMergeUtil.ApplySyncEntryHistory(peLocal, plannedHistory);
-          syncMergedEntryUuids!.Add(peLocal.Uuid);
+          PwEntryMergeUtil.ApplySyncEntryHistory(peLocal, plan.PlannedHistory);
         }
         else // peLocal != null (non-Synchronize merge modes keep upstream behavior)
         {
@@ -1051,23 +1117,12 @@ namespace KeePassLib
 
       if (mm == PwMergeMethod.Synchronize)
       {
-        // Normalize surviving one-sided entries (local-only or remote-only) per
-        // rules/merge.md Section 6.2 (#2 and #3) and Section 6.3.
+        // Apply pre-validated history plans for surviving one-sided entries
+        // (local-only or remote-only) per rules/merge.md Section 6.2 (#2 and #3).
         EntryHandler ehOneSided = delegate (PwEntry pe)
         {
-          if (!syncMergedEntryUuids!.Contains(pe.Uuid))
-          {
-            var planned = PwEntryMergeUtil.PlanSyncEntryHistory(
-                pe.LastModificationTime,
-                pe.History,
-                null,
-                null,
-                null,
-                loserFromRemote: false,
-                effectiveHistoryMaxItems,
-                effectiveHistoryMaxSize);
+          if (preplannedOneSided!.TryGetValue(pe.Uuid, out var planned))
             PwEntryMergeUtil.ApplySyncEntryHistory(pe, planned);
-          }
           return true;
         };
         m_pgRootGroup.TraverseTree(TraversalMethod.PreOrder, null, ehOneSided);
