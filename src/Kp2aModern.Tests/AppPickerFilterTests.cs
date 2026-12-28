@@ -58,7 +58,31 @@ namespace Kp2aModern.Tests
     [InlineData("com.example.x/y")]
     [InlineData("com.examplе.x")] // Cyrillic е
     [InlineData("https://example.com")]
+    [InlineData("com.example.app\ncom.evil.app")]
     public void TextWhichIsNoPackage_IsNotOffered(string search) => Assert.Empty(Packages(search));
+
+    [Fact]
+    public void PackageName_EnforcesLengthBounds()
+    {
+      string atLimit = "com." + new string('a', AppPickerFilter.MaxPackageNameLength - 4);
+      string overLimit = "com." + new string('a', AppPickerFilter.MaxPackageNameLength - 3);
+      Assert.True(AppPickerFilter.IsValidPackageName(atLimit));
+      Assert.False(AppPickerFilter.IsValidPackageName(overLimit));
+      Assert.Contains(AppPickerFilter.Filter(Apps, atLimit), a => a.PackageName == atLimit);
+      Assert.Empty(AppPickerFilter.Filter(Apps, overLimit));
+    }
+
+    [Theory]
+    [InlineData(null, "com.example.bank", "com.example.bank")]
+    [InlineData("", "com.example.bank", "com.example.bank")]
+    [InlineData("   \t\r\n  ", "com.example.bank", "com.example.bank")]
+    [InlineData("\u202E\u200F", "com.example.bank", "com.example.bank")]
+    [InlineData("  Signal  ", "org.thoughtcrime.securesms", "Signal")]
+    [InlineData("My Bank\ncom.real.bank", "com.evil.bank", "My Bank com.real.bank")]
+    [InlineData("Bank\u202Eknab.laer.moc", "com.evil.bank", "Bankknab.laer.moc")]
+    [InlineData("App\u0000Name\u2028Line2", "com.example.app", "App Name Line2")]
+    public void SanitizeDisplayLabel_NormalizesUntrustedAppLabels(string? label, string packageName, string expected) =>
+      Assert.Equal(expected, AppPickerFilter.SanitizeDisplayLabel(label, packageName));
 
     [Fact]
     public void PickedApp_IsSavedAsAndroidAppLink()

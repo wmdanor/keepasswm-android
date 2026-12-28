@@ -1295,7 +1295,9 @@ namespace keepass2android.modern
     private void AddAppLink(string packageName)
     {
       SyncLinksFromUi();
-      if (_links.Any(r => r.Link.IsApp && r.Link.Value == packageName))
+      if (_links.Any(r =>
+          (r.Link.IsApp && string.Equals(r.Link.Value, packageName, StringComparison.Ordinal))
+          || string.Equals(EntryLinkMatcher.GetPackageName(r.Link.Value), packageName, StringComparison.Ordinal)))
         return;
 
       _links.Add(new LinkRow(new EntryLink { Value = packageName, IsApp = true }));
@@ -1335,7 +1337,16 @@ namespace keepass2android.modern
         if (link.IsApp)
         {
           // A package name is no text to correct by hand. To link another app, this one can be removed.
-          valueRow.AddView(ModernAppPicker.CreateAppRow(this, link.Value), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+          if (link.IsProtected && MaskSecretInputs)
+          {
+            var masked = new TextView(this) { Text = "••••••••", TextSize = 14f };
+            masked.SetTextColor(ColorToken(Resource.Color.modern_text_primary));
+            valueRow.AddView(masked, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+          }
+          else
+          {
+            valueRow.AddView(ModernAppPicker.CreateAppRow(this, link.Value), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+          }
         }
         else
         {

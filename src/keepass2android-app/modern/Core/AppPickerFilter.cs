@@ -33,9 +33,72 @@ namespace keepass2android.modern.Core
   /// </summary>
   public static class AppPickerFilter
   {
+    public const int MaxPackageNameLength = 255;
+
     // See https://developer.android.com/build/configure-app-module#set-application-id. Android has no public check for it.
     private static readonly Regex PackageNameRegex =
-      new Regex(@"\A[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+\z", RegexOptions.CultureInvariant);
+      new Regex(
+        @"\A[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+\z",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(200));
+
+    public static bool IsValidPackageName(string? value)
+    {
+      if (string.IsNullOrEmpty(value) || value.Length > MaxPackageNameLength)
+        return false;
+      try
+      {
+        return PackageNameRegex.IsMatch(value);
+      }
+      catch (RegexMatchTimeoutException)
+      {
+        return false;
+      }
+    }
+
+    /// <summary>
+    /// Normalizes an untrusted Android application label for single-line display by stripping control and
+    /// bidirectional override characters and collapsing whitespace. Falls back to <paramref name="packageName"/>
+    /// if the sanitized label is empty.
+    /// </summary>
+    public static string SanitizeDisplayLabel(string? label, string packageName)
+    {
+      if (string.IsNullOrWhiteSpace(label))
+        return packageName;
+
+      var chars = new char[label.Length];
+      int len = 0;
+      bool pendingSpace = false;
+
+      foreach (char c in label)
+      {
+        if (IsBidiControl(c))
+          continue;
+
+        if (char.IsWhiteSpace(c) || char.IsControl(c) || c == '\u2028' || c == '\u2029')
+        {
+          if (len > 0)
+            pendingSpace = true;
+          continue;
+        }
+
+        if (pendingSpace)
+        {
+          chars[len++] = ' ';
+          pendingSpace = false;
+        }
+        chars[len++] = c;
+      }
+
+      return len > 0 ? new string(chars, 0, len) : packageName;
+    }
+
+    private static bool IsBidiControl(char c) =>
+      (c >= '\u202A' && c <= '\u202E')
+      || (c >= '\u2066' && c <= '\u2069')
+      || c == '\u200E'
+      || c == '\u200F'
+      || c == '\u061C';
 
     /// <summary>
     /// Returns the apps whose name or package name contains the search text, sorted by name. A complete package name
@@ -51,7 +114,7 @@ namespace keepass2android.modern.Core
         .ThenBy(a => a.PackageName, StringComparer.Ordinal)
         .ToList();
 
-      if (PackageNameRegex.IsMatch(text) && !installed.Any(a => a.PackageName == text))
+      if (IsValidPackageName(text) && !installed.Any(a => a.PackageName == text))
         result.Add(new AppChoice(text, text));
       return result;
     }

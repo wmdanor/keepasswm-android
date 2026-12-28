@@ -18,6 +18,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Android.App;
 using Android.Content;
@@ -37,14 +38,37 @@ namespace keepass2android.modern
   /// </summary>
   public static class ModernAppPicker
   {
+    private const int MaxCachedIcons = 64;
+
+    /// <summary>
+    /// Returns true if Android reports a launch intent for <paramref name="packageName"/>.
+    /// </summary>
+    public static bool CanLaunchApp(Context context, string packageName)
+    {
+      if (string.IsNullOrWhiteSpace(packageName))
+        return false;
+      try
+      {
+        return context.PackageManager?.GetLaunchIntentForPackage(packageName) != null;
+      }
+      catch (Exception)
+      {
+        return false;
+      }
+    }
+
     /// <summary>
     /// Creates a row for a linked app. Apps which aren't installed only have a package name.
     /// </summary>
     public static LinearLayout CreateAppRow(Context context, string packageName)
     {
       var row = (LinearLayout)LayoutInflater.From(context)!.Inflate(Resource.Layout.modern_app_row, null)!;
+      row.SetBackgroundResource(0);
       row.SetPadding(0, row.PaddingTop, 0, row.PaddingBottom);
-      BindText(row, new AppChoice(PrivilegedAppsAllowlist.GetAppLabel(context, packageName), packageName));
+      string label = AppPickerFilter.SanitizeDisplayLabel(
+          PrivilegedAppsAllowlist.GetAppLabel(context, packageName),
+          packageName);
+      BindText(row, new AppChoice(label, packageName));
       row.FindViewById<ImageView>(Resource.Id.app_row_icon)!.SetImageDrawable(LoadIcon(context, packageName));
       return row;
     }
@@ -81,6 +105,12 @@ namespace keepass2android.modern
           .Create();
 
       var adapter = new AppAdapter(activity);
+      bool dismissed = false;
+      dialog.DismissEvent += (s, e) =>
+      {
+        dismissed = true;
+        adapter.OnDialogDismissed();
+      };
       adapter.ItemClick += app =>
       {
         dialog.Dismiss();
@@ -104,15 +134,18 @@ namespace keepass2android.modern
         list.ScrollToPosition(0);
       };
 
+      Util.MakeSecureDialog(dialog, activity);
       dialog.Show();
 
       // Reading the names of all apps can take a second
       _ = Task.Run(() =>
       {
         var installed = GetLaunchableApps(activity);
+        if (Volatile.Read(ref dismissed))
+          return;
         activity.RunOnUiThread(() =>
         {
-          if (!dialog.IsShowing)
+          if (Volatile.Read(ref dismissed) || activity.IsFinishing || activity.IsDestroyed || !dialog.IsShowing)
             return;
           apps = installed;
           Refresh();
@@ -129,14 +162,19 @@ namespace keepass2android.modern
     {
       try
       {
+        var packageManager = context.PackageManager;
+        if (packageManager == null)
+          return new List<AppChoice>();
         var intent = new Intent(Intent.ActionMain);
         intent.AddCategory(Intent.CategoryLauncher);
-        return context.PackageManager!.QueryIntentActivities(intent, (PackageInfoFlags)0)
+        return packageManager.QueryIntentActivities(intent, (PackageInfoFlags)0)
           .Select(r => r.ActivityInfo?.PackageName)
           .OfType<string>()
           .Where(p => p != context.PackageName)
-          .Distinct()
-          .Select(p => new AppChoice(PrivilegedAppsAllowlist.GetAppLabel(context, p), p))
+          .Distinct(StringComparer.Ordinal)
+          .Select(p => new AppChoice(
+              AppPickerFilter.SanitizeDisplayLabel(PrivilegedAppsAllowlist.GetAppLabel(context, p), p),
+              p))
           .ToList();
       }
       catch (Exception e)
@@ -148,7 +186,9 @@ namespace keepass2android.modern
 
     private static Drawable? LoadIcon(Context context, string packageName)
     {
-      var packageManager = context.PackageManager!;
+      var packageManager = context.PackageManager;
+      if (packageManager == null)
+        return null;
       try
       {
         return packageManager.GetApplicationIcon(packageName);
@@ -170,13 +210,24 @@ namespace keepass2android.modern
     private sealed class AppAdapter : RecyclerView.Adapter
     {
       private readonly Activity _activity;
+      private readonly Dictionary<string, Drawable?> _iconCache = new Dictionary<string, Drawable?>(StringComparer.Ordinal);
+      private readonly Queue<string> _iconCacheOrder = new Queue<string>();
+      private readonly SemaphoreSlim _iconLoadSlots = new SemaphoreSlim(4, 4);
       private List<AppChoice> _items = new List<AppChoice>();
+      private volatile bool _dismissed;
 
       public event Action<AppChoice>? ItemClick;
 
       public AppAdapter(Activity activity)
       {
         _activity = activity;
+      }
+
+      public void OnDialogDismissed()
+      {
+        _dismissed = true;
+        _iconCache.Clear();
+        _iconCacheOrder.Clear();
       }
 
       public void SubmitList(List<AppChoice> items)
@@ -207,29 +258,77 @@ namespace keepass2android.modern
         BindText(holder.ItemView, _items[position]);
 
         holder.PackageName = packageName;
+        if (_iconCache.TryGetValue(packageName, out Drawable? cached))
+        {
+          holder.Icon.SetImageDrawable(cached);
+          return;
+        }
+
         holder.Icon.SetImageDrawable(null);
         _ = Task.Run(() =>
         {
-          var icon = LoadIcon(_activity, packageName);
+          if (_dismissed || holder.PackageName != packageName)
+            return;
+
+          _iconLoadSlots.Wait();
+          Drawable? icon;
+          try
+          {
+            if (_dismissed || holder.PackageName != packageName)
+              return;
+            icon = LoadIcon(_activity, packageName);
+          }
+          finally
+          {
+            _iconLoadSlots.Release();
+          }
+
+          if (_dismissed)
+            return;
           _activity.RunOnUiThread(() =>
           {
+            if (_dismissed || _activity.IsFinishing || _activity.IsDestroyed)
+              return;
+            CacheIcon(packageName, icon);
             // The row may show another app by now
             if (holder.PackageName == packageName)
               holder.Icon.SetImageDrawable(icon);
           });
         });
       }
+
+      private void CacheIcon(string packageName, Drawable? icon)
+      {
+        if (_iconCache.ContainsKey(packageName))
+        {
+          _iconCache[packageName] = icon;
+          return;
+        }
+        while (_iconCacheOrder.Count >= MaxCachedIcons)
+        {
+          string oldest = _iconCacheOrder.Dequeue();
+          _iconCache.Remove(oldest);
+        }
+        _iconCache[packageName] = icon;
+        _iconCacheOrder.Enqueue(packageName);
+      }
     }
 
     private sealed class AppViewHolder : RecyclerView.ViewHolder
     {
+      private volatile string? _packageName;
+
       public AppViewHolder(View view) : base(view)
       {
         Icon = view.FindViewById<ImageView>(Resource.Id.app_row_icon)!;
       }
 
       public ImageView Icon { get; }
-      public string? PackageName { get; set; }
+      public string? PackageName
+      {
+        get => _packageName;
+        set => _packageName = value;
+      }
     }
   }
 }

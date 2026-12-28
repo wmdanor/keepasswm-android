@@ -553,10 +553,24 @@ namespace keepass2android.modern
 
       if (!string.IsNullOrWhiteSpace(url))
       {
-        var btn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_url), isPrimary: false);
-        btn.Click += (s, e) => LaunchUrlSafe(url);
-        flow.AddView(btn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
-        any = true;
+        string? appPackage = EntryLinkMatcher.GetPackageName(url.Trim());
+        if (!string.IsNullOrEmpty(appPackage))
+        {
+          if (ModernAppPicker.CanLaunchApp(_activity, appPackage))
+          {
+            var btn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_app), isPrimary: false);
+            btn.Click += (s, e) => LaunchUrlSafe(EntryLinkMatcher.AndroidAppScheme + appPackage);
+            flow.AddView(btn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
+            any = true;
+          }
+        }
+        else
+        {
+          var btn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_url), isPrimary: false);
+          btn.Click += (s, e) => LaunchUrlSafe(url);
+          flow.AddView(btn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
+          any = true;
+        }
       }
 
       if (!any)
@@ -1432,7 +1446,7 @@ namespace keepass2android.modern
 
       var row = ModernAppPicker.CreateAppRow(_activity, packageName);
       // Null if the app isn't installed
-      if (_activity.PackageManager!.GetLaunchIntentForPackage(packageName) != null)
+      if (ModernAppPicker.CanLaunchApp(_activity, packageName))
       {
         var openBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_app), isPrimary: false);
         openBtn.Click += (s, e) => LaunchUrlSafe(EntryLinkMatcher.AndroidAppScheme + packageName);
