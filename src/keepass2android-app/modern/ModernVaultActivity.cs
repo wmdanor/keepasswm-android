@@ -610,22 +610,7 @@ namespace keepass2android.modern
 
       if (FindViewById<TextView>(Resource.Id.modern_tools_version_label) is TextView versionFooter)
       {
-        try
-        {
-          var pkgInfo = PackageManager?.GetPackageInfo(PackageName!, 0);
-          if (pkgInfo != null)
-          {
-            long vCode = Android.OS.Build.VERSION.SdkInt >= Android.OS.BuildVersionCodes.P
-                ? pkgInfo.LongVersionCode
-                : pkgInfo.VersionCode;
-            string coreBanner = GetCachedCoreDiagnosticsBanner();
-            versionFooter.Text = $"{GetString(AppNames.AppNameResource)} · {pkgInfo.VersionName} (build {vCode}) · {coreBanner}";
-          }
-        }
-        catch (Exception ex)
-        {
-          Kp2aLog.LogUnexpectedError(ex);
-        }
+        UpdateToolsDiagnosticsFooter();
         versionFooter.Click += (s, e) =>
         {
           try
@@ -638,6 +623,46 @@ namespace keepass2android.modern
           }
         };
       }
+    }
+
+    private void UpdateToolsDiagnosticsFooter()
+    {
+      if (FindViewById<TextView>(Resource.Id.modern_tools_version_label) is not TextView versionFooter)
+        return;
+
+      try
+      {
+        var pkgInfo = PackageManager?.GetPackageInfo(PackageName!, 0);
+        if (pkgInfo != null)
+        {
+          long vCode = Android.OS.Build.VERSION.SdkInt >= Android.OS.BuildVersionCodes.P
+              ? pkgInfo.LongVersionCode
+              : pkgInfo.VersionCode;
+          string coreBanner = GetCachedCoreDiagnosticsBanner();
+          MergeShadowStats mergeStats = MergeShadowStatsService.Load();
+          string mergeLine = MergeShadowStatsCodec.FormatMergeCheckLine(mergeStats);
+          string trimmedLine = MergeShadowStatsCodec.FormatTrimmedEditsLine(mergeStats.LosingEditsTrimmed);
+          string diagnosticsLine = string.IsNullOrEmpty(trimmedLine)
+              ? mergeLine
+              : $"{mergeLine} · {trimmedLine}";
+          versionFooter.Text = $"{GetString(AppNames.AppNameResource)} · {pkgInfo.VersionName} (build {vCode}) · {coreBanner}\n{diagnosticsLine}";
+        }
+      }
+      catch (Exception ex)
+      {
+        Kp2aLog.LogUnexpectedError(ex);
+      }
+    }
+
+    private void OnMergeShadowStatsChanged(object? sender, EventArgs e)
+    {
+      if (IsFinishing || IsDestroyed)
+        return;
+      RunOnUiThread(() =>
+      {
+        if (!IsFinishing && !IsDestroyed)
+          UpdateToolsDiagnosticsFooter();
+      });
     }
 
     private static readonly Lazy<string> s_coreDiagnosticsBanner = new Lazy<string>(() =>
@@ -1061,8 +1086,11 @@ namespace keepass2android.modern
       }
       ModernSyncStatusTracker.StatusChanged -= OnSyncStatusChanged;
       ModernSyncStatusTracker.StatusChanged += OnSyncStatusChanged;
+      MergeShadowStatsService.StatsChanged -= OnMergeShadowStatsChanged;
+      MergeShadowStatsService.StatsChanged += OnMergeShadowStatsChanged;
       RebuildVaultData();
       UpdateSyncIndicator(animateTransitions: false);
+      UpdateToolsDiagnosticsFooter();
       SyncAutoCheckToggleState();
       _tabletDetailRenderer?.ResumeLiveUpdates();
     }
@@ -1070,6 +1098,7 @@ namespace keepass2android.modern
     protected override void OnPause()
     {
       ModernSyncStatusTracker.StatusChanged -= OnSyncStatusChanged;
+      MergeShadowStatsService.StatsChanged -= OnMergeShadowStatsChanged;
       StopSyncAnimator();
       App.Kp2a.MessagePresenter = new NonePresenter();
       _tabletDetailRenderer?.ScrubSensitiveState();
@@ -1080,6 +1109,7 @@ namespace keepass2android.modern
     {
       CancelAutoUpdateCheck();
       ModernSyncStatusTracker.StatusChanged -= OnSyncStatusChanged;
+      MergeShadowStatsService.StatsChanged -= OnMergeShadowStatsChanged;
       StopSyncAnimator();
       _tabletDetailRenderer?.ScrubSensitiveState();
       _tabletDetailRenderer = null;
@@ -2716,6 +2746,15 @@ namespace keepass2android.modern
           lines.Add(string.Empty);
           lines.Add(detailMessage!);
         }
+      }
+
+      MergeShadowStats mergeStats = MergeShadowStatsService.Load();
+      lines.Add(string.Empty);
+      lines.Add(MergeShadowStatsCodec.FormatMergeCheckLine(mergeStats));
+      string trimmedEditsLine = MergeShadowStatsCodec.FormatTrimmedEditsLine(mergeStats.LosingEditsTrimmed);
+      if (!string.IsNullOrEmpty(trimmedEditsLine))
+      {
+        lines.Add(trimmedEditsLine);
       }
 
       var builder = new MaterialAlertDialogBuilder(this)

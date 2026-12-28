@@ -20,6 +20,11 @@ namespace KeePassLibTests
           info.Operations,
           op => string.Equals(op.Op, KeepasswmCoreClient.CorePingOp, StringComparison.Ordinal));
       Assert.Contains(1u, pingOp.Rules);
+
+      KeepasswmCoreOperationInfo mergeOp = Assert.Single(
+          info.Operations,
+          op => string.Equals(op.Op, KeepasswmCoreClient.MergePlanOp, StringComparison.Ordinal));
+      Assert.Equal(new[] { 1u }, mergeOp.Rules);
     }
 
     [Theory]
@@ -106,6 +111,8 @@ namespace KeePassLibTests
     [InlineData("{\"op\":\"unknown.op\",\"rules\":1,\"input\":{}}")]
     [InlineData("{\"op\":\"core.ping\",\"rules\":0,\"input\":{\"message\":\"hi\"}}")]
     [InlineData("{\"op\":\"core.ping\",\"rules\":2,\"input\":{\"message\":\"hi\"}}")]
+    [InlineData("{\"op\":\"merge.plan\",\"rules\":0,\"input\":{}}")]
+    [InlineData("{\"op\":\"merge.plan\",\"rules\":2,\"input\":{}}")]
     public void CallRaw_RejectsUnknownOpOrUnsupportedRulesVersion(string rawRequest)
     {
       byte[] bytes = Encoding.UTF8.GetBytes(rawRequest);

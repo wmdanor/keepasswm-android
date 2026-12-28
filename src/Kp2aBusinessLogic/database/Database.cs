@@ -366,14 +366,217 @@ namespace keepass2android
     }
 
     /// <summary>
-    /// Merges another version of this database into this one, and takes over its master key if that was changed later
+    /// Merges another version of this database into this one, and takes over its master key if that was changed later.
+    /// Does not run a shadow check (use the 3-argument overload when recording shadow-check diagnostics,
+    /// so secondary live-database replays under write locks do not duplicate shadow work).
     /// </summary>
     public void MergeOtherVersion(Stream otherVersion, bool ownKeyWinsTie = false)
     {
       CompositeKey ownKey = KpDatabase.MasterKey;
-      MasterKeyUtil.Merge(KpDatabase, OpenOtherVersion(otherVersion, ownKeyWinsTie), ownKeyWinsTie);
+      PwDatabase other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+      MasterKeyUtil.Merge(KpDatabase, other, ownKeyWinsTie);
       if (KpDatabase.MasterKey != ownKey)
         OtherVersion.RememberMasterKey(ownKey);
+    }
+
+    /// <summary>
+    /// Merges another version of this database into this one while running a read-only
+    /// side-by-side shadow check against Rust <c>keepasswm_core</c> <c>merge.plan</c> (v1).
+    /// C# <see cref="MasterKeyUtil.Merge"/> remains 100% authoritative; any shadow error is
+    /// caught cleanly and never alters or fails the real merge.
+    /// </summary>
+    public void MergeOtherVersion(
+        Stream otherVersion,
+        bool ownKeyWinsTie,
+        out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
+    {
+      shadowResult = null;
+      CompositeKey ownKey = KpDatabase.MasterKey;
+      PwDatabase other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+
+      KeePassLib.KeepasswmCore.PreMergeSnapshot? pre = null;
+      try
+      {
+        pre = KeePassLib.KeepasswmCore.MergeShadowCheck.CapturePreMerge(KpDatabase, other);
+      }
+      catch (Exception)
+      {
+        // Shadow pre-capture must never break or throw out of a real sync merge.
+        shadowResult = KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateCoreError();
+      }
+
+      MasterKeyUtil.Merge(KpDatabase, other, ownKeyWinsTie);
+      if (KpDatabase.MasterKey != ownKey)
+        OtherVersion.RememberMasterKey(ownKey);
+
+      if (pre != null)
+      {
+        try
+        {
+          shadowResult = KeePassLib.KeepasswmCore.MergeShadowCheck.RunShadowCheck(pre, KpDatabase);
+        }
+        catch (Exception)
+        {
+          // Shadow comparison must never break or throw out of a real sync merge.
+          shadowResult = KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateCoreError();
+        }
+      }
+    }
+
+    /// <summary>
+    /// Runs an isolated, read-only side-by-side shadow check comparing C# <see cref="MasterKeyUtil.Merge"/>
+    /// against Rust <c>keepasswm_core</c> <c>merge.plan</c> (v1) for two already-decrypted databases
+    /// (e.g. a fast-forward remote pull in <see cref="SynchronizeCachedDatabase"/>). Both databases are
+    /// snapshot-cloned before merging so neither live database is mutated, and all errors are isolated.
+    /// </summary>
+    public KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheck(
+        Database otherDatabase,
+        bool ownKeyWinsTie = false)
+    {
+      if (otherDatabase == null)
+        return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+
+      PwDatabase? localClone = null;
+      PwDatabase? remoteClone = null;
+      try
+      {
+        var rwLock = _app?.DatabasesBackgroundModificationLock;
+        bool acquired = false;
+        if (rwLock != null && !rwLock.IsReadLockHeld && !rwLock.IsWriteLockHeld)
+        {
+          rwLock.EnterReadLock();
+          acquired = true;
+        }
+        try
+        {
+          if (KpDatabase == null || !KpDatabase.IsOpen || KpDatabase.RootGroup == null
+              || otherDatabase.KpDatabase == null || !otherDatabase.KpDatabase.IsOpen || otherDatabase.KpDatabase.RootGroup == null)
+          {
+            return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+          }
+          localClone = KpDatabase.CreateSaveSnapshot();
+          remoteClone = otherDatabase.KpDatabase.CreateSaveSnapshot();
+        }
+        finally
+        {
+          if (acquired)
+            rwLock!.ExitReadLock();
+        }
+
+        return RunReadOnlyShadowCheckOnClones(localClone, remoteClone, ownKeyWinsTie);
+      }
+      catch (Exception)
+      {
+        return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateCoreError();
+      }
+      finally
+      {
+        localClone?.Close();
+        remoteClone?.Close();
+      }
+    }
+
+    /// <summary>
+    /// Runs an isolated, read-only side-by-side shadow check comparing C# <see cref="MasterKeyUtil.Merge"/>
+    /// against Rust <c>keepasswm_core</c> <c>merge.plan</c> (v1) between a snapshot of this database
+    /// and a serialized KDBX <paramref name="otherVersion"/> stream (e.g. a clean local upload in
+    /// <see cref="SynchronizeCachedDatabase"/>). Never mutates this database, skips cleanly if the
+    /// database was closed concurrently or if <paramref name="otherVersion"/> uses an unknown master key
+    /// (such as after a local master-password change), and catches all errors cleanly.
+    /// </summary>
+    public KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheck(
+        Stream otherVersion,
+        bool ownKeyWinsTie = false)
+    {
+      if (otherVersion == null)
+        return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+
+      PwDatabase? localClone = null;
+      PwDatabase? remoteClone = null;
+      try
+      {
+        CompositeKey? fallbackKey;
+        var rwLock = _app?.DatabasesBackgroundModificationLock;
+        bool acquired = false;
+        if (rwLock != null && !rwLock.IsReadLockHeld && !rwLock.IsWriteLockHeld)
+        {
+          rwLock.EnterReadLock();
+          acquired = true;
+        }
+        try
+        {
+          if (KpDatabase == null || !KpDatabase.IsOpen || KpDatabase.RootGroup == null || KpDatabase.MasterKey == null)
+            return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+          localClone = KpDatabase.CreateSaveSnapshot();
+          fallbackKey = OtherVersion?.MasterKey;
+        }
+        finally
+        {
+          if (acquired)
+            rwLock!.ExitReadLock();
+        }
+
+        using var data = new MemoryStream();
+        otherVersion.CopyTo(data);
+        byte[] remoteBytes = data.ToArray();
+
+        try
+        {
+          remoteClone = OpenDetachedVersion(remoteBytes, localClone, localClone.MasterKey);
+        }
+        catch (InvalidCompositeKeyException) when (fallbackKey != null)
+        {
+          try
+          {
+            remoteClone = OpenDetachedVersion(remoteBytes, localClone, fallbackKey);
+          }
+          catch (InvalidCompositeKeyException)
+          {
+            return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+          }
+        }
+        catch (InvalidCompositeKeyException)
+        {
+          return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+        }
+
+        return RunReadOnlyShadowCheckOnClones(localClone, remoteClone, ownKeyWinsTie);
+      }
+      catch (Exception)
+      {
+        return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateCoreError();
+      }
+      finally
+      {
+        localClone?.Close();
+        remoteClone?.Close();
+      }
+    }
+
+    private PwDatabase OpenDetachedVersion(byte[] data, PwDatabase referenceSnapshot, CompositeKey masterKey)
+    {
+      PwDatabase other = new PwDatabase();
+      string fileName = _app.GetFileStorage(referenceSnapshot.IOConnectionInfo)
+          .GetFilenameWithoutPathAndExt(referenceSnapshot.IOConnectionInfo);
+      other.New(new IOConnectionInfo(), masterKey, fileName);
+      other.MemoryProtection = referenceSnapshot.MemoryProtection.CloneDeep();
+      other.MasterKey = masterKey;
+      DatabaseFormat.PopulateDatabaseFromStream(other, new MemoryStream(data), null);
+      return other;
+    }
+
+    private static KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheckOnClones(
+        PwDatabase localClone,
+        PwDatabase remoteClone,
+        bool ownKeyWinsTie)
+    {
+      KeePassLib.KeepasswmCore.PreMergeSnapshot pre =
+          KeePassLib.KeepasswmCore.MergeShadowCheck.CapturePreMerge(localClone, remoteClone);
+      if (pre.Skipped)
+        return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+
+      MasterKeyUtil.Merge(localClone, remoteClone, ownKeyWinsTie);
+      return KeePassLib.KeepasswmCore.MergeShadowCheck.RunShadowCheck(pre, localClone);
     }
 
     public void SaveData(IFileStorage fileStorage)

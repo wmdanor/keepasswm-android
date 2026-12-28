@@ -56,6 +56,9 @@ namespace KeePassLib.KeepasswmCore
     public const uint ExpectedAbiVersion = 1;
     public const string CorePingOp = "core.ping";
     public const uint CorePingRulesVersion = 1;
+    public const string MergePlanOp = "merge.plan";
+    public const uint MergePlanRulesVersion = 1;
+    public const int MaxInputBytes = KeepasswmCoreNative.MaxInputBytes;
 
     private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
     {
@@ -234,6 +237,7 @@ namespace KeePassLib.KeepasswmCore
     {
       KeepasswmCoreVersionInfo version = GetVersion();
       bool hasPing = false;
+      bool hasMergePlan = false;
       foreach (KeepasswmCoreOperationInfo op in version.Operations)
       {
         if (string.Equals(op.Op, CorePingOp, StringComparison.Ordinal))
@@ -247,6 +251,17 @@ namespace KeePassLib.KeepasswmCore
             }
           }
         }
+        else if (string.Equals(op.Op, MergePlanOp, StringComparison.Ordinal))
+        {
+          foreach (uint rule in op.Rules)
+          {
+            if (rule == MergePlanRulesVersion)
+            {
+              hasMergePlan = true;
+              break;
+            }
+          }
+        }
       }
 
       if (!hasPing)
@@ -254,6 +269,13 @@ namespace KeePassLib.KeepasswmCore
         throw new KeepasswmCoreException(
             KeepasswmCoreStatus.UnknownOp,
             "keepasswm_core did not advertise core.ping v1.");
+      }
+
+      if (!hasMergePlan)
+      {
+        throw new KeepasswmCoreException(
+            KeepasswmCoreStatus.UnknownOp,
+            "keepasswm_core did not advertise merge.plan v1.");
       }
 
       const string probe = "keepasswm-android";

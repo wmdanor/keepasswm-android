@@ -1936,6 +1936,7 @@ namespace keepass2android
         return;
 
       var mergedPaths = new List<string>();
+      var shadowResults = new List<KeePassLib.KeepasswmCore.ShadowComparisonResult>();
       DatabasesBackgroundModificationLock.EnterWriteLock();
       try
       {
@@ -1943,8 +1944,10 @@ namespace keepass2android
         {
           try
           {
-            db.MergeOtherVersion(new MemoryStream(File.ReadAllBytes(path)), true);
+            db.MergeOtherVersion(new MemoryStream(File.ReadAllBytes(path)), true, out var shadowResult);
             mergedPaths.Add(path);
+            if (shadowResult != null)
+              shadowResults.Add(shadowResult);
           }
           catch (Exception ex)
           {
@@ -1990,7 +1993,9 @@ namespace keepass2android
             DatabasesBackgroundModificationLock.EnterWriteLock();
             try
             {
-              db.MergeOtherVersion(new MemoryStream(remoteBytes));
+              db.MergeOtherVersion(new MemoryStream(remoteBytes), false, out var remoteShadowResult);
+              if (remoteShadowResult != null)
+                shadowResults.Add(remoteShadowResult);
               db.UpdateGlobals();
             }
             finally
@@ -2009,6 +2014,10 @@ namespace keepass2android
           File.Delete(path);
         }
         db.OtherVersion.Answered = null;
+        foreach (var shadowResult in shadowResults)
+        {
+          KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
+        }
       }
       catch (Exception ex)
       {
@@ -2623,6 +2632,8 @@ namespace keepass2android
       Kp2aLog.Log("Creating application " + PackageName + ". Version=" + PackageManager.GetPackageInfo(PackageName, 0).VersionCode);
 
       CreateNotificationChannels();
+      KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(
+          new keepass2android.modern.ModernMergeShadowStatsStore(this));
 
       Kp2a.OnCreate(this);
       RegisterActivityLifecycleCallbacks(new TaskRemovalLifecycleCallbacks());

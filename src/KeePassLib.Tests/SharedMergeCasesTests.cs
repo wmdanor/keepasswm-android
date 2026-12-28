@@ -573,12 +573,78 @@ namespace KeePassLibTests
     }
 
     [Theory]
-    [MemberData(nameof(BadInputCaseFiles))]
-    public void BadInputSharedCase_ProtocolRequestCurrentlyReturnsUnknownOpUntilStep6(string fileName)
+    [MemberData(nameof(TwoDeviceCaseFiles))]
+    public void TwoDeviceSharedCase_RustMergePlanMatchesExpectedAndCSharp(string fileName)
     {
-      // keepasswm-core is pinned prior to Step 6 (where Rust implements merge.plan).
-      // Verify the bad_input case's JSON request parses cleanly and that keepasswm_core
-      // rejects unknown op 'merge.plan' with UnknownOp without crashing or leaking output.
+      string raw = File.ReadAllText(Path.Combine(FindCasesDirectory(), fileName));
+      TwoDeviceCaseDto tc = JsonSerializer.Deserialize<TwoDeviceCaseDto>(raw, JsonOptions)!;
+
+      var localEntries = tc.Input.Entries.Where(e => e.Local != null).Select(e => (e.Id, e.Local!));
+      var remoteEntries = tc.Input.Entries.Where(e => e.Remote != null).Select(e => (e.Id, e.Remote!));
+
+      PwDatabase localOrig = CreateDatabase(tc.Input.LimitsLocal, localEntries, tc.Input.DeletedLocal);
+      PwDatabase remoteOrig = CreateDatabase(tc.Input.LimitsRemote, remoteEntries, tc.Input.DeletedRemote);
+
+      PreMergeSnapshot pre = MergeShadowCheck.CapturePreMerge(localOrig, remoteOrig);
+      Assert.True(pre.Valid, $"CapturePreMerge failed for '{tc.Id}'.");
+
+      MergePlanResult plan = MergeShadowCheck.PlanMerge(pre);
+      Assert.True(plan.Ok, $"Rust merge.plan failed for '{tc.Id}' with status {plan.Status}.");
+
+      Assert.Equal(tc.Expected.EffectiveLimits.HistoryMaxItems, plan.EffectiveLimits.MaxItems);
+      Assert.Equal(tc.Expected.EffectiveLimits.HistoryMaxSize, plan.EffectiveLimits.MaxSize);
+      Assert.Equal(tc.Expected.LocalChanged, plan.LocalChanged);
+      Assert.Equal(tc.Expected.RemoteChanged, plan.RemoteChanged);
+      Assert.Equal(tc.Expected.LosingEditsTrimmed, plan.LosingEditsTrimmed);
+
+      List<ExpectedEntryDto> expEntries = tc.Expected.Entries.OrderBy(e => e.Id, StringComparer.Ordinal).ToList();
+      Assert.Equal(expEntries.Count, plan.Entries.Count);
+      for (int i = 0; i < expEntries.Count; i++)
+      {
+        ExpectedEntryDto exp = expEntries[i];
+        PlannedEntry act = plan.Entries[i];
+        Assert.Equal(exp.Id, act.Id);
+        Assert.Equal(exp.Current.Time, act.Current.Time);
+        Assert.Equal(exp.Current.Digest, act.Current.DigestHex);
+        Assert.Equal(exp.Current.Size, act.Current.Size);
+        Assert.Equal(exp.History.Count, act.History.Count);
+        for (int h = 0; h < exp.History.Count; h++)
+        {
+          Assert.Equal(exp.History[h].Time, act.History[h].Time);
+          Assert.Equal(exp.History[h].Digest, act.History[h].DigestHex);
+          Assert.Equal(exp.History[h].Size, act.History[h].Size);
+        }
+      }
+
+      var expDeleted = tc.Expected.Deleted
+          .OrderBy(d => d.Id, StringComparer.Ordinal)
+          .Select(d => (d.Id, d.Time))
+          .ToList();
+      var actDeleted = plan.Deleted
+          .OrderBy(kvp => kvp.Key, StringComparer.Ordinal)
+          .Select(kvp => (kvp.Key, kvp.Value))
+          .ToList();
+      Assert.Equal(expDeleted, actDeleted);
+
+      // Also verify read-only shadow comparison against both C# merge directions reports 0 differences.
+      PwDatabase postLocal = CloneDatabase(localOrig);
+      postLocal.MergeIn(CloneDatabase(remoteOrig), PwMergeMethod.Synchronize, null);
+      PwDatabase postRemote = CloneDatabase(remoteOrig);
+      postRemote.MergeIn(CloneDatabase(localOrig), PwMergeMethod.Synchronize, null);
+
+      ShadowComparisonResult shadow = MergeShadowCheck.RunShadowCheck(pre, postLocal, postRemote);
+      Assert.True(
+          shadow.Matched && !shadow.CoreError,
+          $"Shadow check mismatched for '{tc.Id}': " + string.Join(", ", shadow.CategoryCounts.Select(k => $"{k.Key}={k.Value}")));
+      Assert.Equal(tc.Expected.LosingEditsTrimmed, shadow.LosingEditsTrimmed);
+    }
+
+    [Theory]
+    [MemberData(nameof(BadInputCaseFiles))]
+    public void BadInputSharedCase_ProtocolRequestReturnsBadInput(string fileName)
+    {
+      // keepasswm-core implements merge.plan v1 (Step 7); verify the bad_input case's
+      // JSON request is rejected cleanly with BadInput and zero output buffer.
       string raw = File.ReadAllText(Path.Combine(FindCasesDirectory(), fileName));
       using JsonDocument doc = JsonDocument.Parse(raw);
       Assert.Equal("BAD_INPUT", doc.RootElement.GetProperty("expected_status").GetString());
@@ -587,7 +653,7 @@ namespace KeePassLibTests
       byte[] requestBytes = Encoding.UTF8.GetBytes(requestJson);
       KeepasswmCoreStatus status = KeepasswmCoreClient.TryCallRaw(requestBytes, out byte[]? response);
 
-      Assert.Equal(KeepasswmCoreStatus.UnknownOp, status);
+      Assert.Equal(KeepasswmCoreStatus.BadInput, status);
       Assert.Null(response);
     }
 
@@ -1088,6 +1154,15 @@ namespace KeePassLibTests
 
       [JsonPropertyName("deleted")]
       public List<DeletedDto> Deleted { get; set; } = new();
+
+      [JsonPropertyName("local_changed")]
+      public bool LocalChanged { get; set; }
+
+      [JsonPropertyName("remote_changed")]
+      public bool RemoteChanged { get; set; }
+
+      [JsonPropertyName("losing_edits_trimmed")]
+      public ulong LosingEditsTrimmed { get; set; }
     }
 
     private sealed class TwoDeviceCaseDto

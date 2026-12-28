@@ -42,6 +42,7 @@
     <Compile Include="..\KeePassLib2Android\Cryptography\QualityEstimation.cs" Link="KeePassLib\QualityEstimation.cs" />
     <Compile Include="..\KeePassLib2Android\Cryptography\PasswordGenerator\PwCharSet.cs" Link="KeePassLib\PwCharSet.cs" />
     <Compile Include="..\KeePassLib2Android\Delegates\Handlers.cs" Link="KeePassLib\Handlers.cs" />
+    <Compile Include="..\KeePassLib2Android\KeepasswmCore\MergeShadowStats.cs" Link="KeePassLib\MergeShadowStats.cs" />
     <Compile Include="..\KeePassLib2Android\Utility\MemUtil.cs" Link="KeePassLib\MemUtil.cs" />
     <Compile Include="..\keepass2android-app\Wordlist.cs" Link="Core\Wordlist.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\ModernTemplateSchema.cs" Link="Core\ModernTemplateSchema.cs" />

@@ -157,6 +157,7 @@ namespace keepass2android
     public bool ShowDatabaseIocInStatus { get; set; }
 
     private bool _mergedIntoLiveDb;
+    private KeePassLib.KeepasswmCore.ShadowComparisonResult? _pendingShadowCheckResult;
 
     public override IEnumerable<IOConnectionInfo> TargetDatabaseIocs =>
         _db?.Ioc != null ? [_db.Ioc] : Array.Empty<IOConnectionInfo>();
@@ -379,7 +380,19 @@ namespace keepass2android
       {
         (_liveDb ?? _db).LastSyncTime = DateTime.Now;
       }
+
+      RecordPendingShadowCheckResult();
+
       Finish(true);
+    }
+
+    private void RecordPendingShadowCheckResult()
+    {
+      if (_pendingShadowCheckResult != null)
+      {
+        KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(_pendingShadowCheckResult);
+        _pendingShadowCheckResult = null;
+      }
     }
 
     private void MergeAndFinish(IFileStorage fileStorage, IOConnectionInfo ioc)
@@ -494,7 +507,7 @@ namespace keepass2android
       byte[] remoteBytes = stream.ToArray();
       _origFileHash = MemUtil.ByteArrayToHexString(SHA256.HashData(remoteBytes));
 
-      _db.MergeOtherVersion(new MemoryStream(remoteBytes));
+      _db.MergeOtherVersion(new MemoryStream(remoteBytes), false, out _pendingShadowCheckResult);
       MergedOtherVersion = true;
 
       // When saving a snapshot in the background, also merge the other version's changes into
@@ -572,6 +585,7 @@ namespace keepass2android
       //without a cache, merging is the only answer that loses nothing
       MergeIn(fileStorage, ioc);
       PerformSaveWithoutCheck(fileStorage, ioc);
+      RecordPendingShadowCheckResult();
     }
 
     private void PerformSaveWithoutCheck(IFileStorage fileStorage, IOConnectionInfo ioc)

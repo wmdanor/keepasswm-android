@@ -26,6 +26,7 @@ using Xunit;
 
 namespace Kp2aModern.Tests
 {
+  [Collection("MergeShadowStats")]
   public sealed class BackgroundSaveTests : IDisposable
   {
     private readonly string _folder = Directory.CreateTempSubdirectory("kp2a-bgsave").FullName;

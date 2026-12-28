@@ -425,7 +425,11 @@ namespace keepass2android
               {
                 Database reloaded = _app.OpenDatabases.FirstOrDefault(db => db.Ioc.IsSameFileAs(ioc));
                 if (reloaded != null)
+                {
                   reloaded.OtherVersion = _database.OtherVersion;
+                  var shadowResult = _database.RunReadOnlyShadowCheck(reloaded, ownKeyWinsTie: false);
+                  KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
+                }
 
                 CompleteSyncSuccess(reloaded);
 
@@ -478,6 +482,8 @@ namespace keepass2android
               return;
             }
             StatusLogger.UpdateSubMessage("");
+            var shadowResult = _database.RunReadOnlyShadowCheck(new MemoryStream(remoteData.ToArray()), ownKeyWinsTie: false);
+            KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
             CompleteSyncSuccess();
             Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
           }
@@ -523,6 +529,7 @@ namespace keepass2android
         return;
 
       var mergedPaths = new List<string>();
+      var shadowResults = new List<KeePassLib.KeepasswmCore.ShadowComparisonResult>();
       _modificationWatcher?.BeforeModifyDatabases();
       try
       {
@@ -530,8 +537,10 @@ namespace keepass2android
         {
           try
           {
-            _database.MergeOtherVersion(new MemoryStream(File.ReadAllBytes(path)), true);
+            _database.MergeOtherVersion(new MemoryStream(File.ReadAllBytes(path)), true, out var shadowResult);
             mergedPaths.Add(path);
+            if (shadowResult != null)
+              shadowResults.Add(shadowResult);
           }
           catch (Exception e)
           {
@@ -558,6 +567,11 @@ namespace keepass2android
       foreach (string path in mergedPaths)
       {
         File.Delete(path);
+      }
+
+      foreach (var shadowResult in shadowResults)
+      {
+        KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
       }
 
       // An entered password was right for at least one copy, even if another copy needs a different one.

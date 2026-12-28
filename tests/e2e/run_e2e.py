@@ -668,6 +668,11 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
             r"core \d+\.\d+\.\d+ \(abi 1\)",
             f"Expected live keepasswm_core banner in Tools footer, got: {version_footer.text!r}",
         )
+        self.assertRegex(
+            version_footer.text,
+            r"Merge check: [1-9]\d* syncs?, 0 differences",
+            f"Expected >=1 verified merge syncs with 0 differences after test_05 edits, got: {version_footer.text!r}",
+        )
 
         # Android's own preview of the copied text covers the Items tab for some seconds
         deadline = time.monotonic() + 20
@@ -922,6 +927,59 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
         self.device.wait_for(text=LAST_TITLE, timeout=40.0, description="Edit after the password change")
         self.device.wait_for(text=SECOND_QUICK_TITLE, timeout=15.0)
         self.device.wait_for(text=ALPHA_TITLE, timeout=10.0)
+
+        # Verify Layer 5 side-by-side shadow check ran across multiple real syncs with 0 differences
+        merge_check_re = re.compile(r"Merge check: (\d+) syncs?, 0 differences")
+        self.device.tap(short_id="nav_modern_tools", timeout=10.0, description="Tools tab after real merges")
+        version_footer = self.device.scroll_to_find(
+            short_id="modern_tools_version_label",
+            max_swipes=5,
+        )
+        m1 = merge_check_re.search(version_footer.text)
+        self.assertIsNotNone(
+            m1,
+            f"Expected Merge check with 0 differences after real merges, got: {version_footer.text!r}",
+        )
+        initial_syncs = int(m1.group(1))
+        self.assertGreaterEqual(
+            initial_syncs,
+            2,
+            f"Expected >=2 verified merge syncs after multiple real syncs/merges, got: {version_footer.text!r}",
+        )
+
+        # Perform one more real edit + background sync and confirm the Tools footer increments live
+        # without restarting the app.
+        self.device.tap(short_id="nav_modern_items", timeout=10.0, description="Items tab for follow-up sync")
+        self.device.tap(text=ALPHA_TITLE, timeout=10.0, description="Open Alpha entry for follow-up sync")
+        self.device.tap(short_id="btn_detail_edit", timeout=12.0, description="Edit Alpha entry")
+        alpha_title_edit = self.device.wait_for(short_id="modern_edit_title", timeout=12.0)
+        self.device.enter_text(alpha_title_edit, "Alpha Synced Entry", clear_first=True, hide_keyboard=True)
+        self.device.tap(short_id="btn_edit_save", timeout=10.0, settle_s=0, description="Save follow-up edit")
+        self.device.wait_until_gone(short_id="modern_edit_title", timeout=6.0, poll_interval=0.1)
+        nodes = self.device.dump_nodes()
+        if find_nodes(nodes, short_id="btn_detail_back"):
+            self.device.tap(short_id="btn_detail_back", timeout=8.0, description="Back to vault list")
+        self.device.tap(short_id="nav_modern_tools", timeout=10.0, description="Tools tab after follow-up sync")
+        updated_footer = self.device.scroll_to_find(
+            short_id="modern_tools_version_label",
+            max_swipes=5,
+        )
+        deadline = time.monotonic() + 25.0
+        final_syncs = initial_syncs
+        while time.monotonic() < deadline:
+            m2 = merge_check_re.search(updated_footer.text)
+            if m2 is not None and int(m2.group(1)) > initial_syncs:
+                final_syncs = int(m2.group(1))
+                break
+            time.sleep(0.5)
+            found = find_nodes(self.device.dump_nodes(), short_id="modern_tools_version_label")
+            if found:
+                updated_footer = found[0]
+        self.assertGreater(
+            final_syncs,
+            initial_syncs,
+            f"Expected Merge check count to increment past {initial_syncs} live after follow-up sync, got: {updated_footer.text!r}",
+        )
         self._assert_no_fatal_crashes()
 
 
