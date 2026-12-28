@@ -676,5 +676,158 @@ namespace KeePassLibTests
       Assert.Equal(1000, plan.Entries.Count);
       _output.WriteLine($"Benchmark 1000x10: rustElapsedUs={plan.RustElapsedUs}us, totalPlanMergeMs={sw.ElapsedMilliseconds}ms");
     }
+
+    [Fact]
+    public void ReadOnlyShadowCheck_ConsecutivePullPushAndConflictMergesIncrementCleanlyWithoutMutatingLiveDbs()
+    {
+      var store = new InMemoryMergeShadowStatsStore();
+      var observedLines = new List<string>();
+      EventHandler handler = (_, _) =>
+      {
+        MergeShadowStats current = MergeShadowStatsService.Load();
+        observedLines.Add(MergeShadowStatsCodec.FormatMergeCheckLine(current));
+      };
+
+      MergeShadowStatsService.ConfigureStore(store);
+      MergeShadowStatsService.StatsChanged += handler;
+      try
+      {
+        const long T0 = 1766700000L;
+        PwUuid entryId = DeterministicEntryUuid(701);
+
+        // Helper mimicking Database.RunReadOnlyShadowCheckOnClones: snapshots both DBs, runs C#
+        // Synchronize merge on the disposable local clone, compares against Rust merge.plan, and records.
+        static ShadowComparisonResult RunIsolatedShadow(PwDatabase localDb, PwDatabase remoteDb)
+        {
+          PwDatabase localClone = localDb.CreateSaveSnapshot();
+          PwDatabase remoteClone = remoteDb.CreateSaveSnapshot();
+          try
+          {
+            PreMergeSnapshot pre = MergeShadowCheck.CapturePreMerge(localClone, remoteClone);
+            Assert.True(pre.Valid);
+            Assert.False(pre.Skipped);
+            localClone.MergeIn(remoteClone, PwMergeMethod.Synchronize, null);
+            return MergeShadowCheck.RunShadowCheck(pre, localClone);
+          }
+          finally
+          {
+            localClone.Close();
+            remoteClone.Close();
+          }
+        }
+
+        // Sync 1: Fast-forward pull where Desktop edited entry (added v1 to history) -> 1 sync, 0 diffs.
+        PwDatabase local1 = CreateEmptySyncDb(10, -1);
+        PwEntry l1 = BuildVariantEntry(entryId, 1, T0);
+        local1.RootGroup.AddEntry(l1, true);
+
+        PwDatabase remote1 = CreateEmptySyncDb(10, -1);
+        PwEntry r1 = BuildVariantEntry(entryId, 2, T0 + 60);
+        r1.History.Add(BuildVariantEntry(entryId, 1, T0));
+        remote1.RootGroup.AddEntry(r1, true);
+
+        ShadowComparisonResult res1 = RunIsolatedShadow(local1, remote1);
+        Assert.True(res1.Matched, $"Sync 1 mismatch: {string.Join(", ", res1.CategoryCounts.Keys)}");
+        MergeShadowStatsService.Record(res1);
+        // Live local1 must remain untouched (still at v1, T0, empty history).
+        PwEntry liveAfter1 = local1.RootGroup.FindEntry(entryId, true);
+        Assert.Equal(T0, PwEntryMergeUtil.ToUnixEpochSecondsUtc(liveAfter1.LastModificationTime));
+        Assert.Empty(liveAfter1.History);
+
+        // Sync 2: Fast-forward pull where Desktop deleted a history item (union-merge comparison
+        // on disposable clones must STILL yield 0 false history_mismatch differences!).
+        PwDatabase local2 = remote1.CreateSaveSnapshot();
+        PwDatabase remote2 = CreateEmptySyncDb(10, -1);
+        PwEntry r2 = BuildVariantEntry(entryId, 2, T0 + 60);
+        remote2.RootGroup.AddEntry(r2, true); // history item deleted on Desktop
+
+        ShadowComparisonResult res2 = RunIsolatedShadow(local2, remote2);
+        Assert.True(res2.Matched, $"Sync 2 mismatch: {string.Join(", ", res2.CategoryCounts.Keys)}");
+        MergeShadowStatsService.Record(res2);
+        Assert.Empty(remote2.RootGroup.FindEntry(entryId, true).History);
+
+        // Sync 3: Clean local push where Android edited entry locally and remote is unchanged -> 3 syncs, 0 diffs.
+        PwDatabase local3 = CreateEmptySyncDb(10, -1);
+        PwEntry l3 = BuildVariantEntry(entryId, 3, T0 + 120);
+        l3.History.Add(BuildVariantEntry(entryId, 2, T0 + 60));
+        local3.RootGroup.AddEntry(l3, true);
+
+        ShadowComparisonResult res3 = RunIsolatedShadow(local3, remote2);
+        Assert.True(res3.Matched, $"Sync 3 mismatch: {string.Join(", ", res3.CategoryCounts.Keys)}");
+        MergeShadowStatsService.Record(res3);
+
+        // Sync 4: True conflict merge (Android & Desktop both edited concurrently) -> 4 syncs, 0 diffs.
+        PwDatabase remote4 = CreateEmptySyncDb(10, -1);
+        PwEntry r4 = BuildVariantEntry(entryId, 4, T0 + 180);
+        r4.History.Add(BuildVariantEntry(entryId, 2, T0 + 60));
+        remote4.RootGroup.AddEntry(r4, true);
+
+        ShadowComparisonResult res4 = RunIsolatedShadow(local3, remote4);
+        Assert.True(res4.Matched, $"Sync 4 mismatch: {string.Join(", ", res4.CategoryCounts.Keys)}");
+        MergeShadowStatsService.Record(res4);
+
+        MergeShadowStats finalStats = MergeShadowStatsService.Load();
+        Assert.Equal(4UL, finalStats.SyncsChecked);
+        Assert.Equal(0UL, finalStats.Differences);
+        Assert.Equal(
+            new[]
+            {
+              "Merge check: 1 sync, 0 differences",
+              "Merge check: 2 syncs, 0 differences",
+              "Merge check: 3 syncs, 0 differences",
+              "Merge check: 4 syncs, 0 differences",
+            },
+            observedLines);
+      }
+      finally
+      {
+        MergeShadowStatsService.StatsChanged -= handler;
+        MergeShadowStatsService.ConfigureStore(null);
+      }
+    }
+
+    [Fact]
+    public void Differential_SubSecondAndLocalTimeDeletionTimestamps_NormalizeToUtcWholeSeconds()
+    {
+      // 1) Verify CapturePreMerge normalizes both Local-kind and fractional sub-second deletion
+      //    timestamps to UTC whole seconds (note: upstream TimeUtil.Compare Debug.Asserts
+      //    dtA.Kind == dtB.Kind inside PwDatabase.MergeIn, so Local-kind is asserted on CapturePreMerge).
+      const long BaseSec = 1766700000L;
+      PwUuid localKindId = DeterministicEntryUuid(800);
+      PwDatabase localOnlyDb = CreateEmptySyncDb(10, -1);
+      DateTime localKindDel = DateTimeOffset.FromUnixTimeSeconds(BaseSec).UtcDateTime.AddMilliseconds(500).ToLocalTime();
+      localOnlyDb.DeletedObjects.Add(new PwDeletedObject(localKindId, localKindDel));
+      PreMergeSnapshot localSnap = MergeShadowCheck.CapturePreMerge(localOnlyDb, CreateEmptySyncDb(10, -1));
+      Assert.True(localSnap.Valid);
+      Assert.Equal(BaseSec, localSnap.LocalDeleted[Convert.ToHexString(localKindId.UuidBytes).ToLowerInvariant()]);
+
+      // 2) Full C#-vs-Rust differential check on UTC tombstones with fractional sub-second components.
+      PwUuid delWinsId = DeterministicEntryUuid(801);
+      PwUuid editWinsId = DeterministicEntryUuid(802);
+
+      PwDatabase localDb = CreateEmptySyncDb(10, -1);
+      PwDatabase remoteDb = CreateEmptySyncDb(10, -1);
+
+      localDb.RootGroup.AddEntry(BuildVariantEntry(delWinsId, 1, BaseSec), true);
+      DateTime delWinsUtc = DateTimeOffset.FromUnixTimeSeconds(BaseSec + 60).UtcDateTime.AddMilliseconds(750);
+      remoteDb.DeletedObjects.Add(new PwDeletedObject(delWinsId, delWinsUtc));
+
+      localDb.RootGroup.AddEntry(BuildVariantEntry(editWinsId, 2, BaseSec + 60), true);
+      DateTime editLosesUtc = DateTimeOffset.FromUnixTimeSeconds(BaseSec).UtcDateTime.AddMilliseconds(500);
+      remoteDb.DeletedObjects.Add(new PwDeletedObject(editWinsId, editLosesUtc));
+
+      PreMergeSnapshot pre = MergeShadowCheck.CapturePreMerge(localDb, remoteDb);
+      Assert.True(pre.Valid);
+      Assert.Equal(BaseSec + 60, pre.RemoteDeleted[Convert.ToHexString(delWinsId.UuidBytes).ToLowerInvariant()]);
+      Assert.Equal(BaseSec, pre.RemoteDeleted[Convert.ToHexString(editWinsId.UuidBytes).ToLowerInvariant()]);
+
+      PwDatabase postLocal = CloneDatabase(localDb);
+      PwDatabase postRemote = CloneDatabase(remoteDb);
+      postLocal.MergeIn(CloneDatabase(remoteDb), PwMergeMethod.Synchronize, null);
+      postRemote.MergeIn(CloneDatabase(localDb), PwMergeMethod.Synchronize, null);
+
+      ShadowComparisonResult result = MergeShadowCheck.RunShadowCheck(pre, postLocal, postRemote);
+      Assert.True(result.Matched, $"Sub-second deletion mismatch: {string.Join(", ", result.CategoryCounts.Keys)}");
+    }
   }
 }

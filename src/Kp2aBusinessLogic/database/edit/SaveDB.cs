@@ -381,16 +381,18 @@ namespace keepass2android
         (_liveDb ?? _db).LastSyncTime = DateTime.Now;
       }
 
-      if (_pendingShadowCheckResult != null
-          && !OrigFileChangedDuringSave
-          && !SavedAfterLock
-          && RemoteSaveException == null)
+      RecordPendingShadowCheckResult();
+
+      Finish(true);
+    }
+
+    private void RecordPendingShadowCheckResult()
+    {
+      if (_pendingShadowCheckResult != null)
       {
         KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(_pendingShadowCheckResult);
         _pendingShadowCheckResult = null;
       }
-
-      Finish(true);
     }
 
     private void MergeAndFinish(IFileStorage fileStorage, IOConnectionInfo ioc)
@@ -583,6 +585,7 @@ namespace keepass2android
       //without a cache, merging is the only answer that loses nothing
       MergeIn(fileStorage, ioc);
       PerformSaveWithoutCheck(fileStorage, ioc);
+      RecordPendingShadowCheckResult();
     }
 
     private void PerformSaveWithoutCheck(IFileStorage fileStorage, IOConnectionInfo ioc)

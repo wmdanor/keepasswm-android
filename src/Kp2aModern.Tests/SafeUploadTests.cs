@@ -28,6 +28,7 @@ namespace Kp2aModern.Tests
   /// <summary>
   /// Two devices change the same file on a server. No change may get lost.
   /// </summary>
+  [Collection("MergeShadowStats")]
   public sealed class SafeUploadTests : IDisposable
   {
     private readonly string _folder = Directory.CreateTempSubdirectory("kp2a-sync").FullName;
@@ -1331,6 +1332,152 @@ namespace Kp2aModern.Tests
       Assert.False(finishCalled);
       Assert.False(_app.Database.SynchronizationRunning);
       Assert.True(_app.Storage().HasLocalChanges(_app.Database.Ioc));
+    }
+
+    [Fact]
+    public void ShadowCheck_ConsecutivePullPushConflictAndDesktopMergedPull_IncrementCleanlyAndNotifyLive()
+    {
+      var store = new KeePassLib.KeepasswmCore.InMemoryMergeShadowStatsStore();
+      var displayedLines = new List<string>();
+      EventHandler onStatsChanged = (_, _) =>
+      {
+        var current = KeePassLib.KeepasswmCore.MergeShadowStatsService.Load();
+        displayedLines.Add(KeePassLib.KeepasswmCore.MergeShadowStatsCodec.FormatMergeCheckLine(current));
+      };
+
+      KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(store);
+      KeePassLib.KeepasswmCore.MergeShadowStatsService.StatsChanged += onStatsChanged;
+      try
+      {
+        // Sync 1: Remote-only fast-forward pull (Desktop edited, Android has no local edits -> LoadDb reload path).
+        _server.Content = Text("shared", "desktop 1");
+        Assert.True(Sync().Success);
+        Assert.Equal(1UL, KeePassLib.KeepasswmCore.MergeShadowStatsService.Load().SyncsChecked);
+
+        // Sync 2: Local-only clean push (Android edited offline/background-save, remote unchanged -> direct upload path).
+        EditOffline("phone 1");
+        Assert.True(Sync().Success);
+        Assert.Equal(2UL, KeePassLib.KeepasswmCore.MergeShadowStatsService.Load().SyncsChecked);
+
+        // Sync 3: Conflict merge (Desktop edited while Android also had local edits -> SaveDb merge path).
+        _server.Content = Text("shared", "desktop 1", "phone 1", "desktop 2");
+        EditOffline("phone 2");
+        Assert.True(Sync().Success);
+        Assert.Equal(3UL, KeePassLib.KeepasswmCore.MergeShadowStatsService.Load().SyncsChecked);
+
+        // Sync 4: Desktop already merged Android's previous upload + Desktop's edit (HasOwnVersion=true,
+        // NeedsMergeWith=false -> fast-forward LoadDb reload path).
+        _server.Content = Text("shared", "desktop 1", "phone 1", "desktop 2", "phone 2", "desktop 3");
+        Assert.True(Sync().Success);
+        Assert.Equal(4UL, KeePassLib.KeepasswmCore.MergeShadowStatsService.Load().SyncsChecked);
+
+        // Sync 5: Files already in sync (no-op poll) MUST NOT inflate the counter.
+        Assert.True(Sync().Success);
+        var finalStats = KeePassLib.KeepasswmCore.MergeShadowStatsService.Load();
+        Assert.Equal(4UL, finalStats.SyncsChecked);
+        Assert.Equal(0UL, finalStats.Differences);
+        Assert.Equal(
+            new[]
+            {
+              "Merge check: 1 sync, 0 differences",
+              "Merge check: 2 syncs, 0 differences",
+              "Merge check: 3 syncs, 0 differences",
+              "Merge check: 4 syncs, 0 differences",
+            },
+            displayedLines);
+      }
+      finally
+      {
+        KeePassLib.KeepasswmCore.MergeShadowStatsService.StatsChanged -= onStatsChanged;
+        KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(null);
+      }
+    }
+
+    [Fact]
+    public void ShadowCheck_RetryAfterCollisionAndRemoteSaveFailure_DoesNotDropCompletedMerges()
+    {
+      var store = new KeePassLib.KeepasswmCore.InMemoryMergeShadowStatsStore();
+      KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(store);
+      try
+      {
+        // Collision during conflict merge: remote changes before conditional replace, forcing retry
+        // against a second distinct remote version. Both completed merges are recorded (not dropped).
+        _server.Content = Text("shared", "desktop 1");
+        EditOffline("phone 1");
+        int replaceCalls = 0;
+        _server.BeforeReplace = () =>
+        {
+          if (++replaceCalls == 1)
+            _server.Content = Text("shared", "desktop 1", "desktop 2");
+        };
+
+        var sync = new SynchronizeCachedDatabase(_app, _app.Database,
+            new ActionOnOperationFinished(_app, (_, _, _) => { }),
+            new BackgroundDatabaseModificationLocker(_app));
+        sync.RetryBackoffDelayMsProvider = () => 0;
+        sync.Run();
+
+        Assert.Equal(2, replaceCalls);
+        Assert.Equal(2UL, KeePassLib.KeepasswmCore.MergeShadowStatsService.Load().SyncsChecked);
+        Assert.Equal(0UL, KeePassLib.KeepasswmCore.MergeShadowStatsService.Load().Differences);
+
+        // Transient RemoteSaveException during conflict merge: local cache persisted the merge,
+        // so the shadow result MUST still be recorded instead of dropped.
+        _server.Content = Text("shared", "desktop 1", "desktop 2", "phone 1", "desktop 3");
+        EditOffline("phone 2");
+        _server.BeforeReplace = () => throw new IOException("simulated transient network failure");
+
+        Assert.False(Sync().Success);
+        Assert.Equal(3UL, KeePassLib.KeepasswmCore.MergeShadowStatsService.Load().SyncsChecked);
+      }
+      finally
+      {
+        KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(null);
+      }
+    }
+
+    [Fact]
+    public void ShadowCheck_TwoArgLiveDbReplayDoesNotRunShadowCheckOrDoubleCount()
+    {
+      var store = new KeePassLib.KeepasswmCore.InMemoryMergeShadowStatsStore();
+      KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(store);
+      try
+      {
+        var remoteStream = new MemoryStream(Text("shared", "from desktop"));
+        _app.Database.MergeOtherVersion(remoteStream, ownKeyWinsTie: false);
+
+        Assert.Equal(0, _app.Database.ShadowCheckCallCount);
+        Assert.Equal(0UL, KeePassLib.KeepasswmCore.MergeShadowStatsService.Load().SyncsChecked);
+        Assert.Contains("from desktop", _app.Database.Lines);
+      }
+      finally
+      {
+        KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(null);
+      }
+    }
+
+    [Fact]
+    public void ShadowCheck_LocalPasswordChangeBeforeUpload_SkipsCleanlyWithoutFalseCoreError()
+    {
+      var store = new KeePassLib.KeepasswmCore.InMemoryMergeShadowStatsStore();
+      KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(store);
+      try
+      {
+        // Local master key changed before uploading while remote still has old master key.
+        _app.Database.MasterKey = new CompositeKey("new-local-pass");
+        _app.Database.MasterKeyChanged = 1;
+        EditOffline("phone password-changed edit");
+
+        Assert.True(Sync().Success);
+        var stats = KeePassLib.KeepasswmCore.MergeShadowStatsService.Load();
+        Assert.Equal(0UL, stats.SyncsChecked);
+        Assert.Equal(0UL, stats.Differences);
+        Assert.Empty(stats.CategoryCounts);
+      }
+      finally
+      {
+        KeePassLib.KeepasswmCore.MergeShadowStatsService.ConfigureStore(null);
+      }
     }
 
     private sealed class InterruptAfterMergeWatcher(IDatabaseModificationWatcher inner) : IDatabaseModificationWatcher

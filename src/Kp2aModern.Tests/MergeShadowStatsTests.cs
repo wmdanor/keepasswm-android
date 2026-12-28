@@ -8,6 +8,7 @@ using Xunit;
 
 namespace Kp2aModern.Tests
 {
+  [Collection("MergeShadowStats")]
   public class MergeShadowStatsTests
   {
     private sealed class ThrowingStatsStore : IMergeShadowStatsStore

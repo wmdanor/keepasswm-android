@@ -425,7 +425,11 @@ namespace keepass2android
               {
                 Database reloaded = _app.OpenDatabases.FirstOrDefault(db => db.Ioc.IsSameFileAs(ioc));
                 if (reloaded != null)
+                {
                   reloaded.OtherVersion = _database.OtherVersion;
+                  var shadowResult = _database.RunReadOnlyShadowCheck(reloaded, ownKeyWinsTie: false);
+                  KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
+                }
 
                 CompleteSyncSuccess(reloaded);
 
@@ -478,6 +482,8 @@ namespace keepass2android
               return;
             }
             StatusLogger.UpdateSubMessage("");
+            var shadowResult = _database.RunReadOnlyShadowCheck(new MemoryStream(remoteData.ToArray()), ownKeyWinsTie: false);
+            KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
             CompleteSyncSuccess();
             Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
           }

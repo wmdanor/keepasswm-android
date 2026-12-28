@@ -483,17 +483,12 @@ namespace keepass2android
       return other.MasterKey != MasterKey || (hasOwnVersion && !other.Lines.IsSupersetOf(Lines));
     }
 
+    public int ShadowCheckCallCount { get; private set; }
+    public int ReadOnlyShadowCheckCallCount { get; private set; }
+    public Func<KeePassLib.KeepasswmCore.ShadowComparisonResult>? ShadowCheckProvider { get; set; }
+
     public void MergeOtherVersion(Stream otherVersion, bool ownKeyWinsTie = false)
     {
-      MergeOtherVersion(otherVersion, ownKeyWinsTie, out _);
-    }
-
-    public void MergeOtherVersion(
-        Stream otherVersion,
-        bool ownKeyWinsTie,
-        out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
-    {
-      shadowResult = null;
       var other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
       Lines.UnionWith(other.Lines);
       if (!UsesKeyOf(other, ownKeyWinsTie))
@@ -501,6 +496,53 @@ namespace keepass2android
       OtherVersion.RememberMasterKey(MasterKey);
       MasterKey = other.MasterKey;
       MasterKeyChanged = other.MasterKeyChanged;
+    }
+
+    public void MergeOtherVersion(
+        Stream otherVersion,
+        bool ownKeyWinsTie,
+        out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
+    {
+      MergeOtherVersion(otherVersion, ownKeyWinsTie);
+      ShadowCheckCallCount++;
+      shadowResult = ShadowCheckProvider != null
+          ? ShadowCheckProvider()
+          : new KeePassLib.KeepasswmCore.ShadowComparisonResult { Matched = true };
+    }
+
+    public KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheck(
+        Database otherDatabase,
+        bool ownKeyWinsTie = false)
+    {
+      if (otherDatabase == null)
+        return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+
+      ReadOnlyShadowCheckCallCount++;
+      return ShadowCheckProvider != null
+          ? ShadowCheckProvider()
+          : new KeePassLib.KeepasswmCore.ShadowComparisonResult { Matched = true };
+    }
+
+    public KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheck(
+        Stream otherVersion,
+        bool ownKeyWinsTie = false)
+    {
+      if (otherVersion == null)
+        return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+
+      try
+      {
+        OpenOtherVersion(otherVersion, ownKeyWinsTie);
+      }
+      catch (InvalidCompositeKeyException)
+      {
+        return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
+      }
+
+      ReadOnlyShadowCheckCallCount++;
+      return ShadowCheckProvider != null
+          ? ShadowCheckProvider()
+          : new KeePassLib.KeepasswmCore.ShadowComparisonResult { Matched = true };
     }
 
     public int SaveCount { get; private set; }
@@ -552,9 +594,10 @@ namespace keepass2android
         WasInterrupted = true;
         return;
       }
+      KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult;
       try
       {
-        _db.MergeOtherVersion(data);
+        _db.MergeOtherVersion(data, false, out shadowResult);
       }
       finally
       {
@@ -574,6 +617,7 @@ namespace keepass2android
       _db.SaveData(storage);
       OrigFileChangedDuringSave = storage.SourceFileChangedBeforeWrite;
       RemoteSaveException = storage.LastRemoteSaveException;
+      KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
       Finish(true);
     }
   }
