@@ -33,10 +33,12 @@ using AndroidX.Core.App;
 using AndroidX.Core.Content;
 using KeePass.Util.Spr;
 using KeePassLib;
+using KeePassLib.Interfaces;
 using KeePassLib.Security;
 using KeePassLib.Utility;
 using Keepass2android.Pluginsdk;
 using keepass2android.Io;
+using keepass2android.modern.Core;
 using keepass2android.Utils;
 using keepass2android.views;
 using File = Java.IO.File;
@@ -62,6 +64,7 @@ namespace keepass2android.modern
     private ModernEntryDetailRenderer? _renderer;
     private DataUpdatedBroadcastReceiver? _dataUpdatedReceiver;
     private Timer? _closeTimer;
+    private Dialog? _activeDialog;
 
     private AppTask _appTask = new NullTask();
     private PwEntry? _historyParentEntry;
@@ -237,6 +240,8 @@ namespace keepass2android.modern
 
     protected override void OnDestroy()
     {
+      try { _activeDialog?.Dismiss(); } catch { }
+      _activeDialog = null;
       _renderer?.ScrubSensitiveState();
       _renderedEntryDigest = null;
       ClearAttachmentCache();
@@ -338,7 +343,9 @@ namespace keepass2android.modern
           },
           onExportAttachmentClicked: StartExportAttachment,
           onViewAttachmentClicked: ViewAttachment,
-          onSaveAsTemplateClicked: HandleSaveAsTemplate);
+          onSaveAsTemplateClicked: HandleSaveAsTemplate,
+          onRestoreRecycledClicked: (db.CanWrite && _historyIndex < 0) ? () => ShowMoveOrRestoreEntry(db, isRestore: true) : null,
+          onDeletePermanentlyClicked: (db.CanWrite && _historyIndex < 0) ? () => ConfirmDeleteCurrentEntry(db) : null);
 
       _renderer.Render(host);
     }
@@ -357,6 +364,8 @@ namespace keepass2android.modern
       const int IdClassic = 5;
       const int IdLock = 6;
 
+      bool isRecycled = ModernTemplateDbAdapter.IsRecycled(db, Entry);
+
       popup.Menu.Add(0, IdToggleSecrets, 0,
           _renderer?.AreAllSecretsRevealed == true ? Resource.String.modern_hide_all : Resource.String.modern_reveal_all);
 
@@ -365,8 +374,20 @@ namespace keepass2android.modern
 
       if (db.CanWrite && _historyIndex < 0)
       {
-        popup.Menu.Add(0, IdMove, 2, Resource.String.menu_move);
-        popup.Menu.Add(0, IdDelete, 3, Resource.String.menu_delete);
+        if (isRecycled)
+        {
+          popup.Menu.Add(0, IdMove, 2, Resource.String.modern_restore_ellipsis);
+          popup.Menu.Add(0, IdDelete, 3, Resource.String.modern_delete_permanently);
+        }
+        else
+        {
+          DeleteActionMode deleteMode = ModernVaultActions.ResolveDeleteMode(db, new List<IStructureItem> { Entry });
+          popup.Menu.Add(0, IdMove, 2, Resource.String.menu_move);
+          popup.Menu.Add(0, IdDelete, 3,
+              deleteMode == DeleteActionMode.MoveToRecycleBin
+                  ? Resource.String.modern_move_to_trash
+                  : Resource.String.modern_delete_permanently);
+        }
       }
 
       popup.Menu.Add(0, IdClassic, 4, Resource.String.switch_to_classic_ui);
@@ -383,23 +404,10 @@ namespace keepass2android.modern
             HandleSaveAsTemplate();
             break;
           case IdMove:
-            if (Entry.ParentGroup != null)
-            {
-              var navMove = new NavigateToFolderAndLaunchMoveElementTask(db, Entry.ParentGroup, new List<PwUuid> { Entry.Uuid }, false);
-              AppTask = navMove;
-              navMove.SetActivityResult(this, Result.Ok);
-              Finish();
-            }
+            ShowMoveOrRestoreEntry(db, isRestore: isRecycled);
             break;
           case IdDelete:
-            new DeleteEntry(App.Kp2a, Entry, new ActionOnOperationFinished(App.Kp2a, (success, msg, ctx) =>
-            {
-              if (success)
-              {
-                RequiresRefresh();
-                Finish();
-              }
-            })).Start();
+            ConfirmDeleteCurrentEntry(db);
             break;
           case IdClassic:
             SwitchToClassicUi();
@@ -411,6 +419,41 @@ namespace keepass2android.modern
         }
       };
       popup.Show();
+    }
+
+    private void ShowMoveOrRestoreEntry(Database db, bool isRestore)
+    {
+      try { _activeDialog?.Dismiss(); } catch { }
+      _activeDialog = ModernVaultActions.ShowMoveOrRestorePicker(
+          this,
+          db,
+          new List<IStructureItem> { Entry },
+          isRestore,
+          (success, msg, targetGroup) =>
+          {
+            if (success && !IsFinishing && !IsDestroyed)
+            {
+              RequiresRefresh();
+              RenderEntry(db);
+            }
+          });
+    }
+
+    private void ConfirmDeleteCurrentEntry(Database db)
+    {
+      try { _activeDialog?.Dismiss(); } catch { }
+      _activeDialog = ModernVaultActions.ConfirmDeleteItems(
+          this,
+          db,
+          new List<IStructureItem> { Entry },
+          (success, msg, mode) =>
+          {
+            if (success && !IsFinishing && !IsDestroyed)
+            {
+              RequiresRefresh();
+              Finish();
+            }
+          });
     }
 
     private void SwitchToClassicUi()

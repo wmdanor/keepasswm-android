@@ -64,6 +64,8 @@ namespace keepass2android.modern
     private readonly Action<string>? _onExportAttachmentClicked;
     private readonly Action<string>? _onViewAttachmentClicked;
     private readonly Action? _onSaveAsTemplateClicked;
+    private readonly Action? _onRestoreRecycledClicked;
+    private readonly Action? _onDeletePermanentlyClicked;
 
     private readonly PasswordFont _passwordFont = new PasswordFont();
     private readonly List<Action<bool>> _secretVisibilitySetters = new List<Action<bool>>();
@@ -98,7 +100,9 @@ namespace keepass2android.modern
         Action? onRemoveHistoryClicked = null,
         Action<string>? onExportAttachmentClicked = null,
         Action<string>? onViewAttachmentClicked = null,
-        Action? onSaveAsTemplateClicked = null)
+        Action? onSaveAsTemplateClicked = null,
+        Action? onRestoreRecycledClicked = null,
+        Action? onDeletePermanentlyClicked = null)
     {
       _activity = activity;
       _db = db;
@@ -114,6 +118,8 @@ namespace keepass2android.modern
       _onExportAttachmentClicked = onExportAttachmentClicked;
       _onViewAttachmentClicked = onViewAttachmentClicked;
       _onSaveAsTemplateClicked = onSaveAsTemplateClicked;
+      _onRestoreRecycledClicked = onRestoreRecycledClicked;
+      _onDeletePermanentlyClicked = onDeletePermanentlyClicked;
     }
 
     public bool AreAllSecretsRevealed => _allSecretsRevealed;
@@ -143,6 +149,10 @@ namespace keepass2android.modern
       // 1. Historical Snapshot Banner
       if (_historyIndex >= 0)
         AddHistoryBanner(host);
+
+      // 1b. Recycled Entry Banner
+      if (_historyIndex < 0 && ModernTemplateDbAdapter.IsRecycled(_db, _entry))
+        AddRecycledBanner(host);
 
       // 2. Expiry Banner
       if (_entry.Expires)
@@ -331,6 +341,48 @@ namespace keepass2android.modern
         {
           var delBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_delete_version), isPrimary: false);
           delBtn.Click += (s, e) => _onRemoveHistoryClicked.Invoke();
+          row.AddView(delBtn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
+        }
+
+        banner.AddView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+      }
+
+      host.AddView(banner, CardLayoutParams());
+    }
+
+    private void AddRecycledBanner(LinearLayout host)
+    {
+      var banner = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
+      banner.SetBackgroundResource(Resource.Drawable.modern_danger_banner_bg);
+      int pad = Dp(16);
+      banner.SetPadding(pad, Dp(14), pad, Dp(14));
+
+      var msg = new TextView(_activity)
+      {
+        Text = _activity.GetString(Resource.String.modern_recycled_entry_banner),
+        TextSize = 13f
+      };
+      msg.SetTypeface(null, TypefaceStyle.Bold);
+      msg.SetTextColor(ColorToken(Resource.Color.modern_danger));
+      banner.AddView(msg);
+
+      if (_db.CanWrite && (_onRestoreRecycledClicked != null || _onDeletePermanentlyClicked != null))
+      {
+        var row = new ModernFlowLayout(_activity, Dp(8), Dp(8));
+        row.SetPadding(0, Dp(10), 0, 0);
+
+        if (_onRestoreRecycledClicked != null)
+        {
+          var restoreBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_restore_ellipsis), isPrimary: true);
+          restoreBtn.Click += (s, e) => _onRestoreRecycledClicked.Invoke();
+          row.AddView(restoreBtn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
+        }
+
+        if (_onDeletePermanentlyClicked != null)
+        {
+          var delBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_delete_permanently), isPrimary: false);
+          delBtn.SetTextColor(ColorToken(Resource.Color.modern_danger));
+          delBtn.Click += (s, e) => _onDeletePermanentlyClicked.Invoke();
           row.AddView(delBtn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
         }
 

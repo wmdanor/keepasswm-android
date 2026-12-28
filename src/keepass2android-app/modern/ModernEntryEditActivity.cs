@@ -301,7 +301,10 @@ namespace keepass2android.modern
 
     protected override void OnDestroy()
     {
-      _appPicker?.Dismiss();
+      try { _appPicker?.Dismiss(); } catch { }
+      try { _folderPicker?.Dismiss(); } catch { }
+      _appPicker = null;
+      _folderPicker = null;
       base.OnDestroy();
       if (_holdsReadLock)
       {
@@ -901,9 +904,12 @@ namespace keepass2android.modern
 
     private void UpdateFolderButton()
     {
-      string folderName = string.IsNullOrEmpty(_targetGroup.Name) ? "Root" : _targetGroup.Name;
+      var db = App.Kp2a.CurrentDb;
+      string folderName = db != null
+          ? ModernFolderPicker.FormatFolderLabel(this, db, _targetGroup)
+          : (string.IsNullOrEmpty(_targetGroup.Name) ? GetString(Resource.String.modern_folder_vault_root) : _targetGroup.Name);
       _folderBtn.Text = $"{GetString(Resource.String.modern_entry_folder_label)}: {folderName}";
-      _folderBtn.Enabled = _isNew;
+      _folderBtn.Enabled = true;
     }
 
     private void UpdateTemplateButton(Database db)
@@ -923,29 +929,25 @@ namespace keepass2android.modern
 
     private void ShowFolderPicker()
     {
-      if (!_isNew || App.Kp2a.CurrentDb == null)
+      var db = App.Kp2a.CurrentDb;
+      if (db == null || _folderPicker?.IsShowing == true)
         return;
 
-      var db = App.Kp2a.CurrentDb;
-      var groups = new List<PwGroup>();
-      CollectGroups(db.Root, groups);
-
-      var labels = groups.Select(g => g == db.Root ? "Vault Root" : g.GetFullPath()).ToArray();
-      new MaterialAlertDialogBuilder(this)
-          .SetTitle(Resource.String.modern_entry_folder_label)
-          .SetItems(labels, (s, args) =>
+      _folderPicker = ModernFolderPicker.Show(
+          this,
+          db,
+          Resource.String.modern_folder_picker_choose_title,
+          _targetGroup,
+          excludedSubtreeGroups: null,
+          picked =>
           {
-            _targetGroup = groups[args.Which];
-            UpdateFolderButton();
-          })
-          .Show();
-    }
-
-    private static void CollectGroups(PwGroup group, List<PwGroup> list)
-    {
-      list.Add(group);
-      foreach (var child in group.Groups)
-        CollectGroups(child, list);
+            if (!ReferenceEquals(_targetGroup, picked))
+            {
+              _targetGroup = picked;
+              _modified = true;
+              UpdateFolderButton();
+            }
+          });
     }
 
     private void ShowTemplatePicker()
@@ -1735,16 +1737,27 @@ namespace keepass2android.modern
 
       string? matErr = null;
       bool materializeFailed = false;
+      bool targetFolderMissing = false;
       PwEntry? initialEntry = null;
       PwEntry targetEntry = null!;
+      PwGroup? originalParent = null;
+      DateTime originalLocationChanged = default;
+      bool movedParent = false;
 
       App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
       try
       {
         lock (App.Kp2a.LiveDatabaseEditLock)
         {
+          if (_targetGroup == null
+              || !db.GroupsById.TryGetValue(_targetGroup.Uuid, out PwGroup? liveTargetGroup)
+              || !ReferenceEquals(liveTargetGroup, _targetGroup))
+          {
+            targetFolderMissing = true;
+          }
+
           // Lazy materialization of KeePassXC built-in template happens ONLY when saving
-          if (!string.IsNullOrEmpty(_activeBuiltInTemplateId))
+          if (!targetFolderMissing && !string.IsNullOrEmpty(_activeBuiltInTemplateId))
           {
             var materialized = ModernTemplateDbAdapter.MaterializeBuiltInTemplateInMemory(
                 db, App.Kp2a, _activeBuiltInTemplateId, out matErr);
@@ -1759,13 +1772,15 @@ namespace keepass2android.modern
             }
           }
 
-          if (!materializeFailed)
+          if (!targetFolderMissing && !materializeFailed)
           {
             initialEntry = _existingEntry?.CloneDeep();
             targetEntry = _existingEntry ?? new PwEntry(true, true);
 
             if (!_isNew && _existingEntry != null)
             {
+              originalParent = targetEntry.ParentGroup;
+              originalLocationChanged = targetEntry.LocationChanged;
               targetEntry.History = targetEntry.History.CloneDeep();
               targetEntry.CreateBackup(null);
             }
@@ -1783,6 +1798,16 @@ namespace keepass2android.modern
                 targetEntry.History.RemoveAt(targetEntry.History.UCount - 1);
               }
               targetEntry.MaintainBackups(db.KpDatabase);
+
+              if (originalParent != null && !ReferenceEquals(originalParent, liveTargetGroup))
+              {
+                originalParent.Entries.Remove(targetEntry);
+                liveTargetGroup!.AddEntry(targetEntry, true, true);
+                targetEntry.LocationChanged = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+                App.Kp2a.DirtyGroups.Add(originalParent);
+                App.Kp2a.DirtyGroups.Add(liveTargetGroup);
+                movedParent = true;
+              }
             }
           }
         }
@@ -1790,6 +1815,12 @@ namespace keepass2android.modern
       finally
       {
         App.Kp2a.DatabasesBackgroundModificationLock.ExitReadLock();
+      }
+
+      if (targetFolderMissing)
+      {
+        App.Kp2a.ShowMessage(this, GetString(Resource.String.failed_to_access_database), MessageSeverity.Error);
+        return;
       }
 
       if (materializeFailed)
@@ -1810,6 +1841,30 @@ namespace keepass2android.modern
         }
         else
         {
+          if (movedParent && originalParent != null && App.Kp2a.CurrentDb == db)
+          {
+            App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
+            try
+            {
+              lock (App.Kp2a.LiveDatabaseEditLock)
+              {
+                if (targetEntry.ParentGroup != null
+                    && !ReferenceEquals(targetEntry.ParentGroup, originalParent)
+                    && db.GroupsById.TryGetValue(originalParent.Uuid, out PwGroup? liveOriginal)
+                    && ReferenceEquals(liveOriginal, originalParent))
+                {
+                  targetEntry.ParentGroup.Entries.Remove(targetEntry);
+                  liveOriginal.AddEntry(targetEntry, true, false);
+                  targetEntry.LocationChanged = originalLocationChanged;
+                }
+              }
+            }
+            finally
+            {
+              App.Kp2a.DatabasesBackgroundModificationLock.ExitReadLock();
+            }
+          }
+
           if (context is ModernEntryEditActivity editAct)
             editAct._saveSubmitted = false;
           OnOperationFinishedHandler.DisplayMessage(context, message, true);

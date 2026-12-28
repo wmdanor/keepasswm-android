@@ -42,6 +42,8 @@ namespace KeePassLibTests
       public void ScheduleBackgroundSave(Database db, bool showIoc) { }
       public void Lock(bool allowQuickUnlock, bool lockWasTriggeredByTimeout) { }
       public bool SyncInBackgroundPreference => false;
+      public Database TryFindDatabaseForElement(KeePassLib.Interfaces.IStructureItem element) => null;
+      public Database FindDatabaseForElement(KeePassLib.Interfaces.IStructureItem element) => null;
     }
 
     private sealed class TestDeleteRunnable : DeleteRunnable
@@ -597,6 +599,9 @@ namespace KeePassLibTests
         PwGroup createdBin = pd.RootGroup.FindGroup(pd.RecycleBinUuid, true);
         Assert.NotNull(createdBin);
         Assert.Same(createdBin, entry.ParentGroup);
+        Assert.Equal(DateTimeKind.Utc, entry.LocationChanged.Kind);
+        Assert.Equal(0L, entry.LocationChanged.Ticks % TimeSpan.TicksPerSecond);
+        Assert.InRange(entry.LocationChanged, beforeUtcSec, afterUtcSec);
         Assert.Equal(DateTimeKind.Utc, pd.RecycleBinChanged.Kind);
         Assert.Equal(0L, pd.RecycleBinChanged.Ticks % TimeSpan.TicksPerSecond);
         Assert.InRange(pd.RecycleBinChanged, beforeUtcSec, afterUtcSec);
@@ -637,11 +642,97 @@ namespace KeePassLibTests
         DateTime afterGrpSec = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
 
         Assert.NotEqual(PwUuid.Zero, pdGroup.RecycleBinUuid);
+        Assert.Equal(DateTimeKind.Utc, grp.LocationChanged.Kind);
+        Assert.Equal(0L, grp.LocationChanged.Ticks % TimeSpan.TicksPerSecond);
+        Assert.InRange(grp.LocationChanged, beforeGrpSec, afterGrpSec);
         Assert.Equal(DateTimeKind.Utc, pdGroup.RecycleBinChanged.Kind);
         Assert.Equal(0L, pdGroup.RecycleBinChanged.Ticks % TimeSpan.TicksPerSecond);
         Assert.InRange(pdGroup.RecycleBinChanged, beforeGrpSec, afterGrpSec);
         Assert.True(pdGroup.RecycleBinChanged > FixedRootTime);
       });
+    }
+
+    [Fact]
+    public void DeleteRunnable_PermanentDeleteRecycledFolderSubtree_CleansNestedCachesAndWritesUtcTombstones()
+    {
+      PwDatabase pd = CreateDb();
+      var bin = new PwGroup(true, true, "Recycle Bin", PwIcon.TrashBin);
+      pd.RootGroup.AddGroup(bin, true);
+      pd.RecycleBinEnabled = true;
+      pd.RecycleBinUuid = bin.Uuid;
+
+      var outerFolder = new PwGroup(true, true, "Old Work", PwIcon.Folder);
+      var nestedFolder = new PwGroup(true, true, "Sub", PwIcon.Folder);
+      var outerEntry = CreateEntry(new PwUuid(true), "Outer Entry", FixedRootTime);
+      var nestedEntry = CreateEntry(new PwUuid(true), "Nested Entry", FixedRootTime);
+
+      outerFolder.AddEntry(outerEntry, true);
+      nestedFolder.AddEntry(nestedEntry, true);
+      outerFolder.AddGroup(nestedFolder, true);
+      bin.AddGroup(outerFolder, true);
+      pd.EntryTemplatesGroup = nestedFolder.Uuid;
+      pd.EntryTemplatesGroupChanged = FixedRootTime;
+
+      var db = new Database
+      {
+        KpDatabase = pd,
+        Root = pd.RootGroup,
+        Ioc = pd.IOConnectionInfo,
+      };
+      db.GroupsById[bin.Uuid] = bin;
+      db.GroupsById[outerFolder.Uuid] = outerFolder;
+      db.GroupsById[nestedFolder.Uuid] = nestedFolder;
+      db.EntriesById[outerEntry.Uuid] = outerEntry;
+      db.EntriesById[nestedEntry.Uuid] = nestedEntry;
+      db.Elements.Add(bin);
+      db.Elements.Add(outerFolder);
+      db.Elements.Add(nestedFolder);
+      db.Elements.Add(outerEntry);
+      db.Elements.Add(nestedEntry);
+
+      var deleter = new TestDeleteRunnable(db, new FakeKp2aApp(), canRecycle: false);
+      var touched = new List<PwGroup>();
+      var permDeleted = new List<PwGroup>();
+
+      DateTime beforeUtcSec = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+      Assert.True(deleter.DeleteGroupNow(outerFolder, touched, permDeleted));
+      DateTime afterUtcSec = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+
+      // Nested entries must be removed immediately from Db.EntriesById and Db.Elements (no UI ghosts!)
+      Assert.DoesNotContain(outerEntry.Uuid, db.EntriesById.Keys);
+      Assert.DoesNotContain(nestedEntry.Uuid, db.EntriesById.Keys);
+      Assert.DoesNotContain(outerEntry, db.Elements);
+      Assert.DoesNotContain(nestedEntry, db.Elements);
+
+      // Both outerFolder and nestedFolder must be reported in permanentlyDeletedGroups for cache cleanup
+      Assert.Contains(outerFolder, permDeleted);
+      Assert.Contains(nestedFolder, permDeleted);
+      Assert.Empty(bin.Groups);
+
+      // EntryTemplatesGroup pointed to nestedFolder and must be cleared with UTC whole-second timestamp
+      Assert.Equal(PwUuid.Zero, pd.EntryTemplatesGroup);
+      Assert.Equal(DateTimeKind.Utc, pd.EntryTemplatesGroupChanged.Kind);
+      Assert.Equal(0L, pd.EntryTemplatesGroupChanged.Ticks % TimeSpan.TicksPerSecond);
+      Assert.InRange(pd.EntryTemplatesGroupChanged, beforeUtcSec, afterUtcSec);
+
+      // All four deleted items must have UTC whole-second tombstones
+      var expectedUuids = new[] { outerFolder.Uuid, nestedFolder.Uuid, outerEntry.Uuid, nestedEntry.Uuid };
+      foreach (PwUuid uuid in expectedUuids)
+      {
+        PwDeletedObject found = null;
+        foreach (PwDeletedObject d in pd.DeletedObjects)
+        {
+          if (d.Uuid.Equals(uuid))
+          {
+            found = d;
+            break;
+          }
+        }
+        Assert.NotNull(found);
+        Assert.Equal(DateTimeKind.Utc, found.DeletionTime.Kind);
+        Assert.Equal(0L, found.DeletionTime.Ticks % TimeSpan.TicksPerSecond);
+        Assert.InRange(found.DeletionTime, beforeUtcSec, afterUtcSec);
+      }
     }
   }
 }

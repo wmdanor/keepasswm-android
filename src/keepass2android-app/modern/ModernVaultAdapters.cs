@@ -60,6 +60,7 @@ namespace keepass2android.modern
 
     public bool IsSelectionMode => _selectedUuids.Count > 0;
     public int SelectedCount => _selectedUuids.Count;
+    public bool AreAllSelected => _items.Count > 0 && _selectedUuids.Count >= _items.Count;
     public IReadOnlyCollection<PwUuid> SelectedUuids => _selectedUuids;
 
     public void SubmitList(Database? db, List<ModernEntryRowItem> items, bool compactMode, bool maskNotes, PwUuid? activeEntryUuid)
@@ -70,6 +71,13 @@ namespace keepass2android.modern
       _activeEntryUuid = activeEntryUuid;
       _items.Clear();
       _items.AddRange(items);
+      if (_selectedUuids.Count > 0)
+      {
+        var validUuids = new HashSet<PwUuid>();
+        foreach (var item in _items)
+          validUuids.Add(item.Entry.Uuid);
+        _selectedUuids.IntersectWith(validUuids);
+      }
       NotifyDataSetChanged();
     }
 
@@ -77,6 +85,15 @@ namespace keepass2android.modern
     {
       if (!_selectedUuids.Add(uuid))
         _selectedUuids.Remove(uuid);
+      NotifyDataSetChanged();
+    }
+
+    public void SelectAll()
+    {
+      if (_items.Count == 0)
+        return;
+      foreach (var item in _items)
+        _selectedUuids.Add(item.Entry.Uuid);
       NotifyDataSetChanged();
     }
 
@@ -258,6 +275,7 @@ namespace keepass2android.modern
     public string? TemplateIdOrName { get; set; }
     public string? TagName { get; set; }
     public int ExtraHealthModeValue { get; set; }
+    public bool ShowRecycleBinMenu { get; set; }
   }
 
   public sealed class ModernCategoryAdapter : RecyclerView.Adapter
@@ -268,6 +286,7 @@ namespace keepass2android.modern
 
     public event Action<ModernCategoryRowItem>? CategoryClick;
     public event Action<PwGroup, View>? FolderMoreClick;
+    public event Action<View>? RecycleBinMoreClick;
 
     public ModernCategoryAdapter(Context context)
     {
@@ -297,8 +316,14 @@ namespace keepass2android.modern
       holder.MoreButton.Click += (sender, args) =>
       {
         int pos = holder.BindingAdapterPosition;
-        if (pos >= 0 && pos < _items.Count && _items[pos].FolderGroup != null)
-          FolderMoreClick?.Invoke(_items[pos].FolderGroup!, holder.MoreButton);
+        if (pos >= 0 && pos < _items.Count)
+        {
+          var clicked = _items[pos];
+          if (clicked.FolderGroup != null)
+            FolderMoreClick?.Invoke(clicked.FolderGroup, holder.MoreButton);
+          else if (clicked.ShowRecycleBinMenu)
+            RecycleBinMoreClick?.Invoke(holder.MoreButton);
+        }
       };
       return holder;
     }
@@ -347,7 +372,7 @@ namespace keepass2android.modern
         holder.Count.Visibility = ViewStates.Gone;
       }
 
-      bool showMore = item.FolderGroup != null && _db?.CanWrite == true;
+      bool showMore = ((item.FolderGroup != null) || item.ShowRecycleBinMenu) && _db?.CanWrite == true;
       holder.MoreButton.Visibility = showMore ? ViewStates.Visible : ViewStates.Gone;
       holder.Chevron.Visibility = showMore ? ViewStates.Gone : ViewStates.Visible;
 

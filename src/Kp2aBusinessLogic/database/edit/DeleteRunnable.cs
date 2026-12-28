@@ -209,6 +209,7 @@ namespace keepass2android
           EnsureRecycleBinExists(ref pgRecycleBin, ref bUpdateGroupList);
 
           pgRecycleBin.AddEntry(pe, true, true);
+          pe.LocationChanged = dtNow;
           pe.Touch(false);
 
           touchedGroups.Add(pgParent);
@@ -316,6 +317,30 @@ namespace keepass2android
 
     public abstract UiStringKey StatusMessage { get; }
 
+    private void CollectDescendantEntriesAndGroupsForPermanentDelete(
+        PwGroup pg,
+        PwDatabase pd,
+        DateTime dtNow,
+        List<PwGroup> permanentlyDeletedGroups)
+    {
+      foreach (PwEntry childEntry in pg.Entries)
+      {
+        Db.EntriesById.Remove(childEntry.Uuid);
+        Db.Elements.Remove(childEntry);
+      }
+
+      foreach (PwGroup childGroup in pg.Groups)
+      {
+        if (childGroup.Uuid.Equals(pd.EntryTemplatesGroup))
+        {
+          pd.EntryTemplatesGroup = PwUuid.Zero;
+          pd.EntryTemplatesGroupChanged = dtNow;
+        }
+        CollectDescendantEntriesAndGroupsForPermanentDelete(childGroup, pd, dtNow, permanentlyDeletedGroups);
+        permanentlyDeletedGroups.Add(childGroup);
+      }
+    }
+
     protected bool DoDeleteGroup(PwGroup pg, List<PwGroup> touchedGroups, List<PwGroup> permanentlyDeletedGroups)
     {
       PwGroup pgParent = pg.ParentGroup;
@@ -336,14 +361,21 @@ namespace keepass2android
       touchedGroups.Add(pgParent);
       if ((DeletePermanently) || (!CanRecycle))
       {
+        CollectDescendantEntriesAndGroupsForPermanentDelete(pg, pd, dtNow, permanentlyDeletedGroups);
+
+        uint deletedBefore = pd.DeletedObjects.UCount;
         pg.DeleteAllObjects(pd);
+        for (uint i = deletedBefore; i < pd.DeletedObjects.UCount; i++)
+        {
+          PwDeletedObject childDeleted = pd.DeletedObjects.GetAt(i);
+          if (childDeleted != null)
+            childDeleted.DeletionTime = dtNow;
+        }
 
         PwDeletedObject pdo = new PwDeletedObject(pg.Uuid, dtNow);
         pd.DeletedObjects.Add(pdo);
 
-
         permanentlyDeletedGroups.Add(pg);
-
       }
       else // Recycle
       {
@@ -351,6 +383,7 @@ namespace keepass2android
         EnsureRecycleBinExists(ref pgRecycleBin, ref groupListUpdateRequired);
 
         pgRecycleBin.AddGroup(pg, true, true);
+        pg.LocationChanged = dtNow;
         pg.Touch(false);
         // Mark new parent (Recycle bin) touched
         touchedGroups.Add(pg.ParentGroup);

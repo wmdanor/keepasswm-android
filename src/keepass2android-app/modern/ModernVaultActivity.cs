@@ -70,6 +70,8 @@ namespace keepass2android.modern
     private const string StateBrowseExtraModeKey = "modern_browse_extra_mode";
     private const string StateFolderUuidKey = "modern_folder_uuid";
     private const string StateQueryKey = "modern_query";
+    private const string StateBrowseRootScrollPosKey = "modern_browse_root_scroll_pos";
+    private const string StateBrowseRootScrollOffsetKey = "modern_browse_root_scroll_offset";
     private const long DoubleTapThresholdMs = 650;
 
     private enum VaultTab
@@ -118,10 +120,12 @@ namespace keepass2android.modern
     private string? _browseTemplateIdOrName;
     private string? _browseTagName;
     private ExtraHealthFilterMode _browseExtraHealthMode = ExtraHealthFilterMode.None;
+    private readonly BrowseScrollState _browseRootScrollState = new BrowseScrollState();
     private PwGroup? _currentFolder;
     private PwUuid? _selectedDetailUuid;
     private ModernEntryDetailRenderer? _tabletDetailRenderer;
     private BroadcastReceiver? _dataReceiver;
+    private Dialog? _activeVaultActionDialog;
 
     private NavigationBarView? _navBar;
     private RecyclerView _recyclerView = null!;
@@ -139,11 +143,15 @@ namespace keepass2android.modern
     private TextView _filterCountBadge = null!;
     private ImageButton _filterBackBtn = null!;
     private Button _browseNewSubfolderBtn = null!;
+    private Button _browseEmptyTrashBtn = null!;
     private View _taskBanner = null!;
     private TextView _taskMessage = null!;
     private Button _taskPrimaryBtn = null!;
     private View _selectionBar = null!;
     private TextView _selectionCount = null!;
+    private Button _selectionSelectAllBtn = null!;
+    private Button _selectionMoveBtn = null!;
+    private Button _selectionDeleteBtn = null!;
     private FloatingActionButton _fabAdd = null!;
     private TextView _vaultTitle = null!;
     private TextView _vaultBadge = null!;
@@ -254,7 +262,7 @@ namespace keepass2android.modern
 
       if (savedInstanceState != null)
       {
-        AppTask = AppTask.GetTaskInOnCreate(savedInstanceState, Intent);
+        AppTask = NormalizeAppTask(AppTask.GetTaskInOnCreate(savedInstanceState, Intent));
         int savedTab = savedInstanceState.GetInt(StateTabKey, 0);
         _activeTab = Enum.IsDefined(typeof(VaultTab), savedTab) ? (VaultTab)savedTab : VaultTab.Items;
         _itemsChipKind = (ModernFilterKind)savedInstanceState.GetInt(StateItemsChipKindKey, 0);
@@ -265,13 +273,17 @@ namespace keepass2android.modern
         _browseTemplateIdOrName = savedInstanceState.GetString(StateBrowseTemplateKey);
         _browseTagName = savedInstanceState.GetString(StateBrowseTagKey);
         _browseExtraHealthMode = (ExtraHealthFilterMode)savedInstanceState.GetInt(StateBrowseExtraModeKey, 0);
+        int savedBrowsePos = savedInstanceState.GetInt(StateBrowseRootScrollPosKey, -1);
+        int savedBrowseOffset = savedInstanceState.GetInt(StateBrowseRootScrollOffsetKey, 0);
+        if (savedBrowsePos >= 0)
+          _browseRootScrollState.Save(savedBrowsePos, savedBrowseOffset);
         _searchQuery = savedInstanceState.GetString(StateQueryKey) ?? string.Empty;
         string? folderHex = savedInstanceState.GetString(StateFolderUuidKey);
         _currentFolder = ResolveGroupFromHex(folderHex) ?? App.Kp2a.CurrentDb.Root;
       }
       else
       {
-        AppTask = AppTask.GetTaskInOnCreate(savedInstanceState, Intent);
+        AppTask = NormalizeAppTask(AppTask.GetTaskInOnCreate(savedInstanceState, Intent));
         string? groupHex = Intent.GetStringExtra(KeyGroupUuid);
         _currentFolder = ResolveGroupFromHex(groupHex) ?? App.Kp2a.CurrentDb.Root;
         string? initialQuery = Intent.GetStringExtra(KeyInitialQuery);
@@ -347,6 +359,7 @@ namespace keepass2android.modern
       _filterCountBadge = FindViewById<TextView>(Resource.Id.modern_filter_count_badge)!;
       _filterBackBtn = FindViewById<ImageButton>(Resource.Id.btn_filter_back)!;
       _browseNewSubfolderBtn = FindViewById<Button>(Resource.Id.btn_browse_new_subfolder)!;
+      _browseEmptyTrashBtn = FindViewById<Button>(Resource.Id.btn_browse_empty_trash)!;
 
       _taskBanner = FindViewById(Resource.Id.modern_task_banner)!;
       _taskMessage = FindViewById<TextView>(Resource.Id.modern_task_message)!;
@@ -354,6 +367,9 @@ namespace keepass2android.modern
 
       _selectionBar = FindViewById(Resource.Id.modern_selection_bar)!;
       _selectionCount = FindViewById<TextView>(Resource.Id.modern_selection_count)!;
+      _selectionSelectAllBtn = FindViewById<Button>(Resource.Id.btn_selection_select_all)!;
+      _selectionMoveBtn = FindViewById<Button>(Resource.Id.btn_selection_move)!;
+      _selectionDeleteBtn = FindViewById<Button>(Resource.Id.btn_selection_delete)!;
       _fabAdd = FindViewById<FloatingActionButton>(Resource.Id.modern_fab_add)!;
 
       _vaultTitle = FindViewById<TextView>(Resource.Id.vault_selector_title)!;
@@ -492,6 +508,7 @@ namespace keepass2android.modern
             }
             else if (_browseDrillKind != BrowseDrillKind.Root)
             {
+              _browseRootScrollState.Clear();
               _browseDrillKind = BrowseDrillKind.Root;
               _browseExtraHealthMode = ExtraHealthFilterMode.None;
               _currentFolder = App.Kp2a.CurrentDb?.Root;
@@ -554,6 +571,7 @@ namespace keepass2android.modern
         else
           App.Kp2a.ShowMessage(this, GetString(Resource.String.FileReadOnlyMessagePre), MessageSeverity.Warning);
       };
+      _browseEmptyTrashBtn.Click += (s, e) => ConfirmEmptyRecycleBin();
 
       FindViewById(Resource.Id.btn_task_cancel)!.Click += (s, e) => CancelAppTask();
       _taskPrimaryBtn.Click += (s, e) => ExecutePrimaryAppTaskAction();
@@ -563,8 +581,13 @@ namespace keepass2android.modern
         _entryAdapter.ClearSelection();
         UpdateSelectionBanner();
       };
-      FindViewById(Resource.Id.btn_selection_move)!.Click += (s, e) => StartMoveForSelected();
-      FindViewById(Resource.Id.btn_selection_delete)!.Click += (s, e) => DeleteSelectedEntries();
+      _selectionSelectAllBtn.Click += (s, e) =>
+      {
+        _entryAdapter.SelectAll();
+        UpdateSelectionBanner();
+      };
+      _selectionMoveBtn.Click += (s, e) => StartMoveForSelected();
+      _selectionDeleteBtn.Click += (s, e) => DeleteSelectedEntries();
 
       _fabAdd.Click += (s, e) => ShowCreateItemDialog();
 
@@ -581,6 +604,7 @@ namespace keepass2android.modern
 
       _categoryAdapter.CategoryClick += cat => OnBrowseRowSelected(cat);
       _categoryAdapter.FolderMoreClick += (group, anchor) => ShowFolderContextMenu(group, anchor);
+      _categoryAdapter.RecycleBinMoreClick += anchor => ShowRecycleBinContextMenu(anchor);
 
       _folderAdapter.FolderClick += group =>
       {
@@ -1108,6 +1132,8 @@ namespace keepass2android.modern
     protected override void OnDestroy()
     {
       CancelAutoUpdateCheck();
+      try { _activeVaultActionDialog?.Dismiss(); } catch { }
+      _activeVaultActionDialog = null;
       ModernSyncStatusTracker.StatusChanged -= OnSyncStatusChanged;
       MergeShadowStatsService.StatsChanged -= OnMergeShadowStatsChanged;
       StopSyncAnimator();
@@ -1127,6 +1153,7 @@ namespace keepass2android.modern
       _allCachedItems.Clear();
       _reusedDigests.Clear();
       _selectedDetailUuid = null;
+      _browseRootScrollState.Clear();
       _weakCount = 0;
       _reusedCount = 0;
       _expiredCount = 0;
@@ -1151,6 +1178,8 @@ namespace keepass2android.modern
       outState.PutString(StateBrowseTemplateKey, _browseTemplateIdOrName);
       outState.PutString(StateBrowseTagKey, _browseTagName);
       outState.PutInt(StateBrowseExtraModeKey, (int)_browseExtraHealthMode);
+      outState.PutInt(StateBrowseRootScrollPosKey, _browseRootScrollState.FirstVisiblePosition);
+      outState.PutInt(StateBrowseRootScrollOffsetKey, _browseRootScrollState.TopOffsetPx);
       outState.PutString(StateQueryKey, _searchQuery);
       if (_currentFolder != null)
         outState.PutString(StateFolderUuidKey, _currentFolder.Uuid.ToHexString());
@@ -1163,7 +1192,16 @@ namespace keepass2android.modern
       AppTask updatedTask = null!;
       if (AppTask.TryGetFromActivityResult(data, ref updatedTask))
       {
-        AppTask = updatedTask;
+        AppTask = NormalizeAppTask(updatedTask);
+        if (AppTask is MoveElementsTask)
+        {
+          _activeTab = VaultTab.Browse;
+          _browseDrillKind = BrowseDrillKind.Folder;
+          _currentFolder ??= App.Kp2a.CurrentDb?.Root;
+          SyncNavSelection();
+          UpdateTaskBanner();
+          RenderActiveTab();
+        }
       }
 
       if (requestCode == GroupEditActivity.RequestCodeGroupEdit && resultCode == Result.Ok && data?.Extras != null)
@@ -1408,12 +1446,31 @@ namespace keepass2android.modern
         _activeTab == VaultTab.Items
         || (_activeTab == VaultTab.Browse && _browseDrillKind == BrowseDrillKind.Filter);
 
+    private bool IsViewingRecycleBin() =>
+        _activeTab == VaultTab.Browse
+        && _browseDrillKind == BrowseDrillKind.Filter
+        && _browseFilterKind == ModernFilterKind.RecycleBin;
+
     private void UpdateSelectionBanner()
     {
       if (_entryAdapter.IsSelectionMode && IsEntryAdapterActive())
       {
         _selectionBar.Visibility = ViewStates.Visible;
         _selectionCount.Text = $"{_entryAdapter.SelectedCount} selected";
+
+        bool allSelected = _entryAdapter.AreAllSelected;
+        _selectionSelectAllBtn.Enabled = !allSelected;
+        _selectionSelectAllBtn.Alpha = allSelected ? 0.5f : 1.0f;
+
+        bool inRecycleBin = IsViewingRecycleBin();
+        _selectionMoveBtn.SetText(inRecycleBin ? Resource.String.modern_restore : Resource.String.menu_move);
+
+        var db = App.Kp2a.CurrentDb;
+        bool canTrash = !inRecycleBin
+            && db != null
+            && RecycleBinHelper.ResolveDeleteMode(db.DatabaseFormat.CanRecycle, db.KpDatabase.RecycleBinEnabled, false)
+                == DeleteActionMode.MoveToRecycleBin;
+        _selectionDeleteBtn.SetText(canTrash ? Resource.String.modern_trash_short : Resource.String.menu_delete);
       }
       else
       {
@@ -1436,6 +1493,7 @@ namespace keepass2android.modern
         _searchContainer.Visibility = ViewStates.Gone;
         _itemsChipScroll.Visibility = ViewStates.Gone;
         _filterBar.Visibility = ViewStates.Gone;
+        _browseEmptyTrashBtn.Visibility = ViewStates.Gone;
         _recyclerView.Visibility = ViewStates.Gone;
         _emptyState.Visibility = ViewStates.Gone;
         _toolsScroll.Visibility = ViewStates.Visible;
@@ -1446,11 +1504,13 @@ namespace keepass2android.modern
 
       _toolsScroll.Visibility = ViewStates.Gone;
       _searchContainer.Visibility = ViewStates.Visible;
-      _fabAdd.Visibility = db.CanWrite ? ViewStates.Visible : ViewStates.Gone;
+      bool inRecycleBin = IsViewingRecycleBin();
+      _fabAdd.Visibility = (db.CanWrite && !inRecycleBin) ? ViewStates.Visible : ViewStates.Gone;
 
       if (_activeTab == VaultTab.Items)
       {
         _filterBar.Visibility = ViewStates.Gone;
+        _browseEmptyTrashBtn.Visibility = ViewStates.Gone;
         _itemsChipScroll.Visibility = ViewStates.Visible;
         RebuildItemsFilterChips(db);
         RenderFilteredEntryList(
@@ -1470,9 +1530,11 @@ namespace keepass2android.modern
       if (_browseDrillKind == BrowseDrillKind.Root)
       {
         _filterBar.Visibility = ViewStates.Gone;
+        _browseEmptyTrashBtn.Visibility = ViewStates.Gone;
         _selectionBar.Visibility = ViewStates.Gone;
         var rows = BuildBrowseDirectory(db, _searchQuery);
-        _recyclerView.SetAdapter(_categoryAdapter);
+        if (!ReferenceEquals(_recyclerView.GetAdapter(), _categoryAdapter))
+          _recyclerView.SetAdapter(_categoryAdapter);
         _categoryAdapter.SubmitList(db, rows);
         _recyclerView.Visibility = rows.Count > 0 ? ViewStates.Visible : ViewStates.Gone;
         _emptyState.Visibility = rows.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
@@ -1480,6 +1542,24 @@ namespace keepass2android.modern
         {
           _emptyTitle.Text = GetString(Resource.String.modern_no_items);
           _emptySubtitle.Text = GetString(Resource.String.modern_no_items_hint);
+        }
+        else if (_browseRootScrollState.TryConsumeForRestore(rows.Count, out int savedPos, out int savedOffset)
+            && _recyclerView.GetLayoutManager() is LinearLayoutManager lm)
+        {
+          lm.ScrollToPositionWithOffset(savedPos, savedOffset);
+          int posCopy = savedPos;
+          int offsetCopy = savedOffset;
+          _recyclerView.Post(() =>
+          {
+            if (!IsFinishing && !IsDestroyed
+                && _activeTab == VaultTab.Browse
+                && _browseDrillKind == BrowseDrillKind.Root
+                && _recyclerView.GetLayoutManager() is LinearLayoutManager postLm
+                && posCopy < _categoryAdapter.ItemCount)
+            {
+              postLm.ScrollToPositionWithOffset(posCopy, offsetCopy);
+            }
+          });
         }
         return;
       }
@@ -1495,6 +1575,7 @@ namespace keepass2android.modern
 
         _filterBar.Visibility = ViewStates.Visible;
         _browseNewSubfolderBtn.Visibility = db.CanWrite ? ViewStates.Visible : ViewStates.Gone;
+        _browseEmptyTrashBtn.Visibility = ViewStates.Gone;
         _filterLabel.Text = BuildFolderPath(folder);
 
         var rows = new List<ModernFolderRowItem>();
@@ -1519,7 +1600,8 @@ namespace keepass2android.modern
 
         _filterCountBadge.Text = rows.Count.ToString();
         _filterCountBadge.Visibility = ViewStates.Visible;
-        _recyclerView.SetAdapter(_folderAdapter);
+        if (!ReferenceEquals(_recyclerView.GetAdapter(), _folderAdapter))
+          _recyclerView.SetAdapter(_folderAdapter);
         _folderAdapter.SubmitList(db, rows, compact, maskNotes, _selectedDetailUuid);
         bool hasAny = rows.Count > 0;
         _recyclerView.Visibility = hasAny ? ViewStates.Visible : ViewStates.Gone;
@@ -1535,6 +1617,9 @@ namespace keepass2android.modern
       // BrowseDrillKind.Filter
       _filterBar.Visibility = ViewStates.Visible;
       _browseNewSubfolderBtn.Visibility = ViewStates.Gone;
+      _browseEmptyTrashBtn.Visibility = (inRecycleBin && db.CanWrite && ModernVaultActions.HasRecycleBinContent(db))
+          ? ViewStates.Visible
+          : ViewStates.Gone;
       _filterLabel.Text = BuildBrowseFilterTitle(db);
       int count = RenderFilteredEntryList(
           db,
@@ -1594,15 +1679,32 @@ namespace keepass2android.modern
         finalRows.Add(row);
       }
 
-      _recyclerView.SetAdapter(_entryAdapter);
+      if (!ReferenceEquals(_recyclerView.GetAdapter(), _entryAdapter))
+        _recyclerView.SetAdapter(_entryAdapter);
       _entryAdapter.SubmitList(db, finalRows, compact, maskNotes, _selectedDetailUuid);
       UpdateSelectionBanner();
       _recyclerView.Visibility = finalRows.Count > 0 ? ViewStates.Visible : ViewStates.Gone;
       _emptyState.Visibility = finalRows.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
       if (finalRows.Count == 0)
       {
-        _emptyTitle.Text = GetString(Resource.String.modern_no_items);
-        _emptySubtitle.Text = GetString(Resource.String.modern_no_items_hint);
+        if (kind == ModernFilterKind.RecycleBin && string.IsNullOrWhiteSpace(_searchQuery))
+        {
+          if (ModernVaultActions.HasRecycleBinContent(db))
+          {
+            _emptyTitle.Text = GetString(Resource.String.modern_recycle_bin_folders_only_title);
+            _emptySubtitle.Text = GetString(Resource.String.modern_recycle_bin_folders_only_hint);
+          }
+          else
+          {
+            _emptyTitle.Text = GetString(Resource.String.modern_recycle_bin_empty_title);
+            _emptySubtitle.Text = GetString(Resource.String.modern_recycle_bin_empty_hint);
+          }
+        }
+        else
+        {
+          _emptyTitle.Text = GetString(Resource.String.modern_no_items);
+          _emptySubtitle.Text = GetString(Resource.String.modern_no_items_hint);
+        }
       }
       return finalRows.Count;
     }
@@ -1869,12 +1971,22 @@ namespace keepass2android.modern
 
       if (recycled > 0 || binGroup != null)
       {
+        ModernVaultActions.CountRecycleBinContent(db, out _, out int recycledFolderCount);
+        bool hasBinContent = ModernVaultActions.HasRecycleBinContent(db);
+        string? binSubtitle = null;
+        if (recycledFolderCount > 0)
+        {
+          string folderText = recycledFolderCount == 1 ? "1 recycled folder" : $"{recycledFolderCount} recycled folders";
+          binSubtitle = recycled == 0 ? folderText : $"+ {folderText}";
+        }
         watchtower.Add(new ModernCategoryRowItem
         {
           Title = "Recycle Bin",
+          Subtitle = binSubtitle,
           Count = recycled,
           DrawableResId = Resource.Drawable.baseline_delete_24,
-          FilterKind = ModernFilterKind.RecycleBin
+          FilterKind = ModernFilterKind.RecycleBin,
+          ShowRecycleBinMenu = db.CanWrite && hasBinContent
         });
       }
       sections.Add((GetString(Resource.String.modern_browse_watchtower_section), watchtower));
@@ -1910,6 +2022,25 @@ namespace keepass2android.modern
       return total;
     }
 
+    private void SaveBrowseRootScrollPosition()
+    {
+      if (_activeTab != VaultTab.Browse || _browseDrillKind != BrowseDrillKind.Root)
+        return;
+
+      if (_recyclerView.GetLayoutManager() is LinearLayoutManager lm)
+      {
+        int firstPos = lm.FindFirstVisibleItemPosition();
+        if (firstPos >= 0)
+        {
+          View? firstChild = lm.FindViewByPosition(firstPos);
+          int topOffset = firstChild != null ? firstChild.Top - _recyclerView.PaddingTop : 0;
+          _browseRootScrollState.Save(firstPos, topOffset);
+          return;
+        }
+      }
+      _browseRootScrollState.Clear();
+    }
+
     private void OnBrowseRowSelected(ModernCategoryRowItem item)
     {
       switch (item.RowKind)
@@ -1925,6 +2056,7 @@ namespace keepass2android.modern
             App.Kp2a.ShowMessage(this, GetString(Resource.String.FileReadOnlyMessagePre), MessageSeverity.Warning);
           return;
         case ModernBrowseRowKind.Folder:
+          SaveBrowseRootScrollPosition();
           _currentFolder = item.FolderGroup ?? App.Kp2a.CurrentDb?.Root;
           _browseDrillKind = BrowseDrillKind.Folder;
           UpdateTaskBanner();
@@ -1933,6 +2065,7 @@ namespace keepass2android.modern
           return;
         case ModernBrowseRowKind.Filter:
         default:
+          SaveBrowseRootScrollPosition();
           _browseDrillKind = BrowseDrillKind.Filter;
           _browseFilterKind = item.FilterKind;
           _browseTemplateIdOrName = item.TemplateIdOrName;
@@ -2016,6 +2149,7 @@ namespace keepass2android.modern
 
     private void ApplyHealthFilter(ModernFilterKind kind, ExtraHealthFilterMode extraMode)
     {
+      _browseRootScrollState.Clear();
       _activeTab = VaultTab.Browse;
       _browseDrillKind = BrowseDrillKind.Filter;
       _browseExtraHealthMode = extraMode;
@@ -2032,6 +2166,7 @@ namespace keepass2android.modern
       var db = App.Kp2a.CurrentDb;
       if (_activeTab == VaultTab.Browse && _browseDrillKind == BrowseDrillKind.Folder)
       {
+        bool returningToRoot = false;
         if (_currentFolder?.ParentGroup != null && !_currentFolder.ParentGroup.Equals(db?.Root))
         {
           _currentFolder = _currentFolder.ParentGroup;
@@ -2044,17 +2179,19 @@ namespace keepass2android.modern
         {
           _browseDrillKind = BrowseDrillKind.Root;
           _currentFolder = db?.Root;
+          returningToRoot = true;
         }
         UpdateTaskBanner();
         RenderActiveTab();
-        _recyclerView.ScrollToPosition(0);
+        if (!returningToRoot)
+          _recyclerView.ScrollToPosition(0);
       }
       else if (_activeTab == VaultTab.Browse && _browseDrillKind == BrowseDrillKind.Filter)
       {
+        _entryAdapter.ClearSelection();
         _browseDrillKind = BrowseDrillKind.Root;
         _browseExtraHealthMode = ExtraHealthFilterMode.None;
         RenderActiveTab();
-        _recyclerView.ScrollToPosition(0);
       }
     }
 
@@ -2183,7 +2320,9 @@ namespace keepass2android.modern
           onOpenHistoryVersion: idx => EntryActivity.Launch(this, entry, -1, new NullTask(), null, idx),
           onExportAttachmentClicked: _ => EntryActivity.Launch(this, entry, 0, AppTask),
           onViewAttachmentClicked: _ => EntryActivity.Launch(this, entry, 0, AppTask),
-          onSaveAsTemplateClicked: db.CanWrite ? () => ModernTemplateEditorActivity.LaunchFromEntry(this, entry) : null);
+          onSaveAsTemplateClicked: db.CanWrite ? () => ModernTemplateEditorActivity.LaunchFromEntry(this, entry) : null,
+          onRestoreRecycledClicked: db.CanWrite ? () => ShowMoveOrRestoreDialog(db, new List<IStructureItem> { entry }, isRestore: true) : null,
+          onDeletePermanentlyClicked: db.CanWrite ? () => ShowDeleteConfirmationDialog(db, new List<IStructureItem> { entry }) : null);
       _tabletDetailRenderer.Render(_detailHost);
     }
 
@@ -2202,6 +2341,8 @@ namespace keepass2android.modern
       const int IdMove = 6;
       const int IdDelete = 7;
 
+      bool isRecycled = item.Summary.IsRecycled || ModernTemplateDbAdapter.IsRecycled(db, item.Entry);
+
       if (!string.IsNullOrEmpty(item.Summary.Username))
         popup.Menu.Add(0, IdCopyUser, 0, Resource.String.modern_copy_username);
       if (!string.IsNullOrEmpty(item.Entry.Strings.ReadSafe(PwDefs.PasswordField)))
@@ -2212,9 +2353,21 @@ namespace keepass2android.modern
         popup.Menu.Add(0, IdOpenUrl, 3, Resource.String.menu_url);
       if (db.CanWrite)
       {
-        popup.Menu.Add(0, IdEdit, 4, Resource.String.edit_entry);
-        popup.Menu.Add(0, IdMove, 5, Resource.String.menu_move);
-        popup.Menu.Add(0, IdDelete, 6, Resource.String.menu_delete);
+        if (isRecycled)
+        {
+          popup.Menu.Add(0, IdMove, 4, Resource.String.modern_restore_ellipsis);
+          popup.Menu.Add(0, IdDelete, 5, Resource.String.modern_delete_permanently);
+        }
+        else
+        {
+          DeleteActionMode deleteMode = ModernVaultActions.ResolveDeleteMode(db, new List<IStructureItem> { item.Entry });
+          popup.Menu.Add(0, IdEdit, 4, Resource.String.edit_entry);
+          popup.Menu.Add(0, IdMove, 5, Resource.String.menu_move);
+          popup.Menu.Add(0, IdDelete, 6,
+              deleteMode == DeleteActionMode.MoveToRecycleBin
+                  ? Resource.String.modern_move_to_trash
+                  : Resource.String.modern_delete_permanently);
+        }
       }
 
       popup.MenuItemClick += (s, args) =>
@@ -2244,21 +2397,10 @@ namespace keepass2android.modern
             EntryEditActivity.Launch(this, item.Entry, new NullTask());
             break;
           case IdMove:
-            AppTask = new MoveElementsTask { Uuids = new List<PwUuid> { item.Entry.Uuid } };
-            _activeTab = VaultTab.Browse;
-            _browseDrillKind = BrowseDrillKind.Folder;
-            _currentFolder ??= db.Root;
-            SyncNavSelection();
-            UpdateTaskBanner();
-            RenderActiveTab();
+            ShowMoveOrRestoreDialog(db, new List<IStructureItem> { item.Entry }, isRestore: isRecycled);
             break;
           case IdDelete:
-            new DeleteMultipleItemsFromOneDatabase(
-                this,
-                db,
-                new List<IStructureItem> { item.Entry },
-                new ActionOnOperationFinished(App.Kp2a, (ok, msg, ctx) => RunOnUiThread(RebuildVaultData)),
-                App.Kp2a).Start();
+            ShowDeleteConfirmationDialog(db, new List<IStructureItem> { item.Entry });
             break;
         }
       };
@@ -2271,33 +2413,42 @@ namespace keepass2android.modern
       if (db == null || !db.CanWrite)
         return;
 
+      DeleteActionMode deleteMode = ModernVaultActions.ResolveDeleteMode(db, new List<IStructureItem> { group });
       var popup = new PopupMenu(this, anchor);
       popup.Menu.Add(0, 1, 0, Resource.String.menu_edit);
       popup.Menu.Add(0, 2, 1, Resource.String.menu_move);
-      popup.Menu.Add(0, 3, 2, Resource.String.menu_delete);
+      popup.Menu.Add(0, 3, 2,
+          deleteMode == DeleteActionMode.MoveToRecycleBin
+              ? Resource.String.modern_move_to_trash
+              : Resource.String.modern_delete_permanently);
       popup.MenuItemClick += (s, args) =>
       {
         if (args.Item.ItemId == 1)
           GroupEditActivity.Launch(this, group.ParentGroup ?? db.Root, group);
         else if (args.Item.ItemId == 2)
         {
-          AppTask = new MoveElementsTask { Uuids = new List<PwUuid> { group.Uuid } };
-          _activeTab = VaultTab.Browse;
-          _browseDrillKind = BrowseDrillKind.Folder;
-          _currentFolder = group.ParentGroup ?? db.Root;
-          SyncNavSelection();
-          UpdateTaskBanner();
-          RenderActiveTab();
+          ShowMoveOrRestoreDialog(db, new List<IStructureItem> { group }, isRestore: false);
         }
         else if (args.Item.ItemId == 3)
         {
-          new DeleteMultipleItemsFromOneDatabase(
-              this,
-              db,
-              new List<IStructureItem> { group },
-              new ActionOnOperationFinished(App.Kp2a, (ok, msg, ctx) => RunOnUiThread(RebuildVaultData)),
-              App.Kp2a).Start();
+          ShowDeleteConfirmationDialog(db, new List<IStructureItem> { group });
         }
+      };
+      popup.Show();
+    }
+
+    private void ShowRecycleBinContextMenu(View anchor)
+    {
+      var db = App.Kp2a.CurrentDb;
+      if (db == null || !db.CanWrite || !ModernVaultActions.HasRecycleBinContent(db))
+        return;
+
+      var popup = new PopupMenu(this, anchor);
+      popup.Menu.Add(0, 1, 0, Resource.String.modern_empty_recycle_bin);
+      popup.MenuItemClick += (s, args) =>
+      {
+        if (args.Item.ItemId == 1)
+          ConfirmEmptyRecycleBin();
       };
       popup.Show();
     }
@@ -3014,9 +3165,33 @@ namespace keepass2android.modern
       Finish();
     }
 
+    private static AppTask NormalizeAppTask(AppTask? task)
+    {
+      if (task == null)
+        return new NullTask();
+
+      if (task is NavigateToFolderAndLaunchMoveElementTask navMove)
+      {
+        try
+        {
+          var bundle = new Bundle();
+          navMove.ToBundle(bundle);
+          var unwrapped = new MoveElementsTask();
+          unwrapped.Setup(bundle);
+          return unwrapped;
+        }
+        catch
+        {
+          return new NullTask();
+        }
+      }
+
+      return task;
+    }
+
     private void CancelAppTask()
     {
-      if (AppTask is MoveElementsTask)
+      if (AppTask is MoveElementsTask || AppTask is NavigateAndLaunchTask)
       {
         AppTask = new NullTask();
         UpdateTaskBanner();
@@ -3054,21 +3229,63 @@ namespace keepass2android.modern
       new BlockingOperationStarter(App.Kp2a, moveOp).Run();
     }
 
-    private void StartMoveForSelected()
+    private void ShowMoveOrRestoreDialog(Database db, List<IStructureItem> items, bool isRestore, bool clearSelectionOnSuccess = false)
     {
-      var entries = _entryAdapter.GetSelectedEntries();
-      if (entries.Count == 0)
+      try { _activeVaultActionDialog?.Dismiss(); } catch { }
+      _activeVaultActionDialog = ModernVaultActions.ShowMoveOrRestorePicker(
+          this,
+          db,
+          items,
+          isRestore,
+          (success, message, targetGroup) =>
+          {
+            if (success && clearSelectionOnSuccess)
+              _entryAdapter.ClearSelection();
+            RebuildVaultData();
+          });
+    }
+
+    private void ShowDeleteConfirmationDialog(Database db, List<IStructureItem> items, bool clearSelectionOnSuccess = false)
+    {
+      try { _activeVaultActionDialog?.Dismiss(); } catch { }
+      _activeVaultActionDialog = ModernVaultActions.ConfirmDeleteItems(
+          this,
+          db,
+          items,
+          (success, message, mode) =>
+          {
+            if (success && clearSelectionOnSuccess)
+              _entryAdapter.ClearSelection();
+            RebuildVaultData();
+          });
+    }
+
+    private void ConfirmEmptyRecycleBin()
+    {
+      var db = App.Kp2a.CurrentDb;
+      if (db == null || !db.CanWrite)
         return;
 
-      _entryAdapter.ClearSelection();
-      AppTask = new MoveElementsTask { Uuids = entries.Select(e => e.Uuid).ToList() };
-      _activeTab = VaultTab.Browse;
-      _browseDrillKind = BrowseDrillKind.Folder;
-      _currentFolder ??= App.Kp2a.CurrentDb?.Root;
-      SyncNavSelection();
-      UpdateSelectionBanner();
-      UpdateTaskBanner();
-      RenderActiveTab();
+      try { _activeVaultActionDialog?.Dismiss(); } catch { }
+      _activeVaultActionDialog = ModernVaultActions.ConfirmEmptyRecycleBin(
+          this,
+          db,
+          (success, message) =>
+          {
+            if (success)
+              _entryAdapter.ClearSelection();
+            RebuildVaultData();
+          });
+    }
+
+    private void StartMoveForSelected()
+    {
+      var db = App.Kp2a.CurrentDb;
+      var entries = _entryAdapter.GetSelectedEntries().Cast<IStructureItem>().ToList();
+      if (db == null || entries.Count == 0)
+        return;
+
+      ShowMoveOrRestoreDialog(db, entries, isRestore: IsViewingRecycleBin(), clearSelectionOnSuccess: true);
     }
 
     private void DeleteSelectedEntries()
@@ -3078,19 +3295,7 @@ namespace keepass2android.modern
       if (db == null || entries.Count == 0)
         return;
 
-      new DeleteMultipleItemsFromOneDatabase(
-          this,
-          db,
-          entries,
-          new ActionOnOperationFinished(App.Kp2a, (success, message, context) =>
-          {
-            RunOnUiThread(() =>
-            {
-              _entryAdapter.ClearSelection();
-              RebuildVaultData();
-            });
-          }),
-          App.Kp2a).Start();
+      ShowDeleteConfirmationDialog(db, entries, clearSelectionOnSuccess: true);
     }
 
     private static string BuildFolderPath(PwGroup group)

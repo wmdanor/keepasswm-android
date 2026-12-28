@@ -65,6 +65,9 @@
     <Compile Include="..\keepass2android-app\modern\Core\MasterPasswordCheck.cs" Link="Core\MasterPasswordCheck.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\MasterKeyChangePlan.cs" Link="Core\MasterKeyChangePlan.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\CleartextTransportPolicy.cs" Link="Core\CleartextTransportPolicy.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\FolderPickerModel.cs" Link="Core\FolderPickerModel.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\BrowseScrollState.cs" Link="Core\BrowseScrollState.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\RecycleBinHelper.cs" Link="Core\RecycleBinHelper.cs" />
   </ItemGroup>
 
   <ItemGroup>

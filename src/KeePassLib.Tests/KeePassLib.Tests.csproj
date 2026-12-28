@@ -21,6 +21,7 @@
     <Compile Include="..\Kp2aBusinessLogic\database\DatabaseComparison.cs" Link="DatabaseComparison.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\MasterKeyUtil.cs" Link="MasterKeyUtil.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\edit\DeleteRunnable.cs" Link="DeleteRunnable.cs" />
+    <Compile Include="..\Kp2aBusinessLogic\database\edit\MoveElements.cs" Link="MoveElements.cs" />
     <Compile Include="..\Kp2aBusinessLogic\UiStringKey.cs" Link="UiStringKey.cs" />
   </ItemGroup>
 
