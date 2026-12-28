@@ -850,6 +850,7 @@ namespace keepass2android.modern
 
       if (!db.EntriesById.TryGetValue(Entry.Uuid, out var currentEntry) || currentEntry == null)
       {
+        DismissActiveDialog();
         Finish();
         return;
       }
@@ -860,6 +861,7 @@ namespace keepass2android.modern
       {
         if (_historyIndex >= currentEntry.History.UCount)
         {
+          DismissActiveDialog();
           Finish();
           return;
         }
@@ -876,9 +878,16 @@ namespace keepass2android.modern
           || _renderedEntryDigest == null
           || !CryptographicOperations.FixedTimeEquals(_renderedEntryDigest, currentDigest))
       {
+        DismissActiveDialog();
         _recreateRequested = true;
         Recreate();
       }
+    }
+
+    private void DismissActiveDialog()
+    {
+      try { _activeDialog?.Dismiss(); } catch { }
+      _activeDialog = null;
     }
 
     private sealed class DataUpdatedBroadcastReceiver : BroadcastReceiver

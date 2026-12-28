@@ -421,4 +421,5 @@
     <string name="modern_folder_picker_none">No matching folders</string>
     <string name="modern_folder_picker_current">current</string>
     <string name="modern_folder_vault_root">Vault Root</string>
+    <string name="modern_delete_aborted_changed">Vault changed while confirming. Please review and try again.</string>
 </resources>

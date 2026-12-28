@@ -90,7 +90,7 @@ namespace keepass2android.modern
       }
 
       string rootLabel = activity.GetString(Resource.String.modern_folder_vault_root);
-      FolderTreeNode rootNode = BuildTreeNode(db.Root, groupById);
+      FolderTreeNode rootNode = BuildTreeNode(db.Root, groupById, new HashSet<PwGroup>());
       string? currentId = currentFolder?.Uuid.ToHexString();
       List<FolderChoice> allChoices = FolderPickerModel.BuildChoices(rootNode, excludedIds, currentId, rootLabel);
 
@@ -171,16 +171,20 @@ namespace keepass2android.modern
       return dialog;
     }
 
-    private static FolderTreeNode BuildTreeNode(PwGroup group, Dictionary<string, PwGroup> groupById)
+    private static FolderTreeNode BuildTreeNode(
+        PwGroup group,
+        Dictionary<string, PwGroup> groupById,
+        HashSet<PwGroup> visited)
     {
+      visited.Add(group);
       string id = group.Uuid.ToHexString();
       groupById[id] = group;
 
       var children = new List<FolderTreeNode>();
       foreach (PwGroup child in group.Groups)
       {
-        if (child != null)
-          children.Add(BuildTreeNode(child, groupById));
+        if (child != null && !visited.Contains(child))
+          children.Add(BuildTreeNode(child, groupById, visited));
       }
 
       return new FolderTreeNode(id, group.Name, children);

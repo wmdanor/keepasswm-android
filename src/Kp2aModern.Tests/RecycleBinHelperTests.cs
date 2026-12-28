@@ -76,5 +76,31 @@ namespace Kp2aModern.Tests
           DeleteActionMode.DeletePermanently, itemCount: 2, singleItemName: null);
       Assert.Equal("Permanently delete 2 selected items? This cannot be undone.", multiPerm);
     }
+
+    [Theory]
+    // Confirmed Move to Trash: only allowed when all items are still live, live mode is still MoveToRecycleBin, and DeleteOp.CanRecycle is true
+    [InlineData(DeleteActionMode.MoveToRecycleBin, DeleteActionMode.MoveToRecycleBin, true, true, true)]
+    [InlineData(DeleteActionMode.MoveToRecycleBin, DeleteActionMode.DeletePermanently, false, true, false)]
+    [InlineData(DeleteActionMode.MoveToRecycleBin, DeleteActionMode.MoveToRecycleBin, false, true, false)]
+    [InlineData(DeleteActionMode.MoveToRecycleBin, DeleteActionMode.MoveToRecycleBin, true, false, false)]
+    // Confirmed Delete Permanently: allowed as long as all items are still live
+    [InlineData(DeleteActionMode.DeletePermanently, DeleteActionMode.DeletePermanently, false, true, true)]
+    [InlineData(DeleteActionMode.DeletePermanently, DeleteActionMode.MoveToRecycleBin, true, true, true)]
+    [InlineData(DeleteActionMode.DeletePermanently, DeleteActionMode.DeletePermanently, false, false, false)]
+    public void CanSafelyExecuteConfirmedDelete_PreventsSilentEscalationAndStaleItemDeletion(
+        DeleteActionMode confirmedMode,
+        DeleteActionMode liveMode,
+        bool liveDeleteOpCanRecycle,
+        bool allItemsStillLive,
+        bool expected)
+    {
+      Assert.Equal(
+          expected,
+          RecycleBinHelper.CanSafelyExecuteConfirmedDelete(
+              confirmedMode,
+              liveMode,
+              liveDeleteOpCanRecycle,
+              allItemsStillLive));
+    }
   }
 }

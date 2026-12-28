@@ -734,5 +734,50 @@ namespace KeePassLibTests
         Assert.InRange(found.DeletionTime, beforeUtcSec, afterUtcSec);
       }
     }
+
+    [Theory]
+    [InlineData("Etc/GMT-5")] // UTC+05:00
+    [InlineData("Etc/GMT+5")] // UTC-05:00
+    public void MergeInDbProperties_Synchronize_NormalizesRecycleBinAndTemplatesChangedToUtcSeconds(string tzId)
+    {
+      RunWithTimeZone(tzId, () =>
+      {
+        DateTime baseUtc = DateTimeOffset.FromUnixTimeSeconds(1700001000L).UtcDateTime;
+        DateTime newerUtc = baseUtc.AddSeconds(10);
+
+        PwDatabase target = CreateDb();
+        var binA = new PwGroup(true, true, "BinA", PwIcon.TrashBin);
+        var binB = new PwGroup(true, true, "BinB", PwIcon.TrashBin);
+        var tmplA = new PwGroup(true, true, "TmplA", PwIcon.Folder);
+        var tmplB = new PwGroup(true, true, "TmplB", PwIcon.Folder);
+        target.RootGroup.AddGroup(binA, true);
+        target.RootGroup.AddGroup(binB, true);
+        target.RootGroup.AddGroup(tmplA, true);
+        target.RootGroup.AddGroup(tmplB, true);
+
+        target.RecycleBinEnabled = true;
+        target.RecycleBinUuid = binA.Uuid;
+        target.RecycleBinChanged = baseUtc.AddMilliseconds(900); // sub-second older than newerUtc
+        target.EntryTemplatesGroup = tmplA.Uuid;
+        target.EntryTemplatesGroupChanged = baseUtc.AddMilliseconds(900);
+
+        PwDatabase source = CloneDb(target);
+        source.RecycleBinEnabled = true;
+        source.RecycleBinUuid = binB.Uuid;
+        // Local-kind timestamp representing newerUtc (e.g. from legacy writer)
+        source.RecycleBinChanged = TimeZoneInfo.ConvertTimeFromUtc(newerUtc, TimeZoneInfo.Local);
+        source.EntryTemplatesGroup = tmplB.Uuid;
+        source.EntryTemplatesGroupChanged = TimeZoneInfo.ConvertTimeFromUtc(newerUtc, TimeZoneInfo.Local);
+
+        target.MergeIn(source, PwMergeMethod.Synchronize, null);
+
+        Assert.Equal(binB.Uuid, target.RecycleBinUuid);
+        Assert.Equal(DateTimeKind.Utc, target.RecycleBinChanged.Kind);
+        Assert.Equal(newerUtc, target.RecycleBinChanged);
+        Assert.Equal(tmplB.Uuid, target.EntryTemplatesGroup);
+        Assert.Equal(DateTimeKind.Utc, target.EntryTemplatesGroupChanged.Kind);
+        Assert.Equal(newerUtc, target.EntryTemplatesGroupChanged);
+      });
+    }
   }
 }

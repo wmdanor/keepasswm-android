@@ -942,6 +942,8 @@ namespace keepass2android.modern
           excludedSubtreeGroups: null,
           picked =>
           {
+            if (App.Kp2a.CurrentDb != db || !App.Kp2a.DatabaseIsUnlocked || !db.CanWrite)
+              return;
             if (!ReferenceEquals(_targetGroup, picked))
             {
               _targetGroup = picked;
@@ -1758,6 +1760,16 @@ namespace keepass2android.modern
             targetFolderMissing = true;
           }
 
+          if (!targetFolderMissing && !_isNew)
+          {
+            if (_existingEntry == null
+                || !db.EntriesById.TryGetValue(_existingEntry.Uuid, out PwEntry? liveExisting)
+                || !ReferenceEquals(liveExisting, _existingEntry))
+            {
+              targetFolderMissing = true;
+            }
+          }
+
           // Lazy materialization of KeePassXC built-in template happens ONLY when saving
           if (!targetFolderMissing && !string.IsNullOrEmpty(_activeBuiltInTemplateId))
           {
@@ -1843,35 +1855,44 @@ namespace keepass2android.modern
         }
         else
         {
-          if (movedParent && originalParent != null && App.Kp2a.CurrentDb == db)
-          {
-            App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
-            try
-            {
-              lock (App.Kp2a.LiveDatabaseEditLock)
-              {
-                if (targetEntry.ParentGroup != null
-                    && !ReferenceEquals(targetEntry.ParentGroup, originalParent)
-                    && db.GroupsById.TryGetValue(originalParent.Uuid, out PwGroup? liveOriginal)
-                    && ReferenceEquals(liveOriginal, originalParent))
-                {
-                  targetEntry.ParentGroup.Entries.Remove(targetEntry);
-                  liveOriginal.AddEntry(targetEntry, true, false);
-                  targetEntry.LocationChanged = originalLocationChanged;
-                }
-              }
-            }
-            finally
-            {
-              App.Kp2a.DatabasesBackgroundModificationLock.ExitReadLock();
-            }
-          }
-
           if (context is ModernEntryEditActivity editAct)
+          {
             editAct._saveSubmitted = false;
+            editAct._modified = true;
+          }
           OnOperationFinishedHandler.DisplayMessage(context, message, true);
         }
       });
+
+      // Roll back the in-memory parent move unconditionally on failure, even if this activity instance already closed.
+      OnOperationFinishedHandler updateFinished = movedParent
+          ? new ActionOnOperationFinished(App.Kp2a, (success, message, context) =>
+          {
+            if (!success && originalParent != null && App.Kp2a.CurrentDb == db)
+            {
+              App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
+              try
+              {
+                lock (App.Kp2a.LiveDatabaseEditLock)
+                {
+                  if (targetEntry.ParentGroup != null
+                      && !ReferenceEquals(targetEntry.ParentGroup, originalParent)
+                      && db.GroupsById.TryGetValue(originalParent.Uuid, out PwGroup? liveOriginal)
+                      && ReferenceEquals(liveOriginal, originalParent))
+                  {
+                    targetEntry.ParentGroup.Entries.Remove(targetEntry);
+                    liveOriginal.AddEntry(targetEntry, true, false);
+                    targetEntry.LocationChanged = originalLocationChanged;
+                  }
+                }
+              }
+              finally
+              {
+                App.Kp2a.DatabasesBackgroundModificationLock.ExitReadLock();
+              }
+            }
+          }, closeOrShowError)
+          : closeOrShowError;
 
       var afterAddEntry = new ActionInContextInstanceOnOperationFinished(ContextInstanceId, App.Kp2a, (success, message, context) =>
       {
@@ -1881,7 +1902,7 @@ namespace keepass2android.modern
 
       OperationWithFinishHandler runnable = _isNew
           ? AddEntry.GetInstance(App.Kp2a, targetEntry, _targetGroup, afterAddEntry, db)
-          : new UpdateEntry(App.Kp2a, initialEntry!, targetEntry, closeOrShowError);
+          : new UpdateEntry(App.Kp2a, initialEntry!, targetEntry, updateFinished);
 
       new BlockingOperationStarter(App.Kp2a, runnable).Run();
     }

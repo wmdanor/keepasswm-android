@@ -45,6 +45,26 @@ namespace keepass2android.modern.Core
     }
 
     /// <summary>
+    /// Verifies that a confirmed delete dialog can still execute safely after any concurrent in-place sync merge.
+    /// Prevents silently escalating a confirmed "Move to Trash" action into an irreversible permanent delete,
+    /// and rejects stale/detached item references.
+    /// </summary>
+    public static bool CanSafelyExecuteConfirmedDelete(
+        DeleteActionMode confirmedMode,
+        DeleteActionMode liveMode,
+        bool liveDeleteOpCanRecycle,
+        bool allItemsStillLive)
+    {
+      if (!allItemsStillLive)
+        return false;
+
+      if (confirmedMode == DeleteActionMode.MoveToRecycleBin)
+        return liveMode == DeleteActionMode.MoveToRecycleBin && liveDeleteOpCanRecycle;
+
+      return true;
+    }
+
+    /// <summary>
     /// Returns true if the Recycle Bin contains at least one recycled entry or recycled subgroup.
     /// </summary>
     public static bool HasRecycleBinContent(int directEntryCount, int directGroupCount) =>

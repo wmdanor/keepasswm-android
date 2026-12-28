@@ -1805,13 +1805,20 @@ namespace KeePassLib
         m_dtDefaultUserChanged = pdSource.m_dtDefaultUserChanged;
       }
 
+      bool bSync = (mm == PwMergeMethod.Synchronize);
+
       PwUuid pwPrefBin = m_pwRecycleBin, pwAltBin = pdSource.m_pwRecycleBin;
-      if (bForce || (pdSource.m_dtRecycleBinChanged > m_dtRecycleBinChanged))
+      bool bBinNewer = bSync
+          ? PwEntryMergeUtil.CompareUtcSeconds(pdSource.m_dtRecycleBinChanged, m_dtRecycleBinChanged, false) > 0
+          : (pdSource.m_dtRecycleBinChanged > m_dtRecycleBinChanged);
+      if (bForce || bBinNewer)
       {
         pwPrefBin = pdSource.m_pwRecycleBin;
         pwAltBin = m_pwRecycleBin;
         m_bUseRecycleBin = pdSource.m_bUseRecycleBin;
-        m_dtRecycleBinChanged = pdSource.m_dtRecycleBinChanged;
+        m_dtRecycleBinChanged = bSync
+            ? PwEntryMergeUtil.TruncateToUtcSeconds(pdSource.m_dtRecycleBinChanged)
+            : pdSource.m_dtRecycleBinChanged;
       }
       if (m_pgRootGroup.FindGroup(pwPrefBin, true) != null)
         m_pwRecycleBin = pwPrefBin;
@@ -1820,11 +1827,16 @@ namespace KeePassLib
       else m_pwRecycleBin = PwUuid.Zero; // Debug.Assert(false);
 
       PwUuid pwPrefTmp = m_pwEntryTemplatesGroup, pwAltTmp = pdSource.m_pwEntryTemplatesGroup;
-      if (bForce || (pdSource.m_dtEntryTemplatesChanged > m_dtEntryTemplatesChanged))
+      bool bTmpNewer = bSync
+          ? PwEntryMergeUtil.CompareUtcSeconds(pdSource.m_dtEntryTemplatesChanged, m_dtEntryTemplatesChanged, false) > 0
+          : (pdSource.m_dtEntryTemplatesChanged > m_dtEntryTemplatesChanged);
+      if (bForce || bTmpNewer)
       {
         pwPrefTmp = pdSource.m_pwEntryTemplatesGroup;
         pwAltTmp = m_pwEntryTemplatesGroup;
-        m_dtEntryTemplatesChanged = pdSource.m_dtEntryTemplatesChanged;
+        m_dtEntryTemplatesChanged = bSync
+            ? PwEntryMergeUtil.TruncateToUtcSeconds(pdSource.m_dtEntryTemplatesChanged)
+            : pdSource.m_dtEntryTemplatesChanged;
       }
       if (m_pgRootGroup.FindGroup(pwPrefTmp, true) != null)
         m_pwEntryTemplatesGroup = pwPrefTmp;

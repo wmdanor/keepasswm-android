@@ -1193,15 +1193,6 @@ namespace keepass2android.modern
       if (AppTask.TryGetFromActivityResult(data, ref updatedTask))
       {
         AppTask = NormalizeAppTask(updatedTask);
-        if (AppTask is MoveElementsTask)
-        {
-          _activeTab = VaultTab.Browse;
-          _browseDrillKind = BrowseDrillKind.Folder;
-          _currentFolder ??= App.Kp2a.CurrentDb?.Root;
-          SyncNavSelection();
-          UpdateTaskBanner();
-          RenderActiveTab();
-        }
       }
 
       if (requestCode == GroupEditActivity.RequestCodeGroupEdit && resultCode == Result.Ok && data?.Extras != null)
@@ -1234,6 +1225,17 @@ namespace keepass2android.modern
         Finish();
         return;
       }
+
+      if (resultCode != Result.Canceled && AppTask is MoveElementsTask)
+      {
+        _activeTab = VaultTab.Browse;
+        _browseDrillKind = BrowseDrillKind.Folder;
+        _currentFolder ??= App.Kp2a.CurrentDb?.Root;
+        SyncNavSelection();
+        UpdateTaskBanner();
+        RenderActiveTab();
+      }
+
       if (resultCode == KeePass.ExitRefresh || resultCode == KeePass.ExitRefreshTitle)
       {
         RebuildVaultData();
@@ -1298,6 +1300,7 @@ namespace keepass2android.modern
       {
         if (intent?.Action == Intents.DatabaseLocked)
         {
+          _activity.DismissActiveVaultActionDialog();
           _activity._tabletDetailRenderer?.ScrubSensitiveState();
           _activity.ClearVaultCache();
           return;
@@ -1554,6 +1557,7 @@ namespace keepass2android.modern
             if (!IsFinishing && !IsDestroyed
                 && _activeTab == VaultTab.Browse
                 && _browseDrillKind == BrowseDrillKind.Root
+                && ReferenceEquals(_recyclerView.GetAdapter(), _categoryAdapter)
                 && _recyclerView.GetLayoutManager() is LinearLayoutManager postLm
                 && posCopy < _categoryAdapter.ItemCount)
             {
@@ -3150,8 +3154,15 @@ namespace keepass2android.modern
       }
     }
 
+    private void DismissActiveVaultActionDialog()
+    {
+      try { _activeVaultActionDialog?.Dismiss(); } catch { }
+      _activeVaultActionDialog = null;
+    }
+
     private void LockVault()
     {
+      DismissActiveVaultActionDialog();
       _tabletDetailRenderer?.ScrubSensitiveState();
       ClearVaultCache();
       App.Kp2a.Lock();
