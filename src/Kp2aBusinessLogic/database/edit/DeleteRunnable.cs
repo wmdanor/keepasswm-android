@@ -186,7 +186,7 @@ namespace keepass2android
       PwGroup pgRecycleBin = pd.RootGroup.FindGroup(pd.RecycleBinUuid, true);
 
       bool bUpdateGroupList = false;
-      DateTime dtNow = DateTime.Now;
+      DateTime dtNow = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
 
       PwGroup pgParent = pe.ParentGroup;
       if (pgParent != null)
@@ -323,10 +323,12 @@ namespace keepass2android
       PwDatabase pd = Db.KpDatabase;
       PwGroup pgRecycleBin = pd.RootGroup.FindGroup(pd.RecycleBinUuid, true);
 
+      DateTime dtNow = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+
       if (pg.Uuid.Equals(pd.EntryTemplatesGroup))
       {
         pd.EntryTemplatesGroup = PwUuid.Zero;
-        pd.EntryTemplatesGroupChanged = DateTime.Now;
+        pd.EntryTemplatesGroupChanged = dtNow;
       }
 
       pgParent.Groups.Remove(pg);
@@ -335,7 +337,7 @@ namespace keepass2android
       {
         pg.DeleteAllObjects(pd);
 
-        PwDeletedObject pdo = new PwDeletedObject(pg.Uuid, DateTime.Now);
+        PwDeletedObject pdo = new PwDeletedObject(pg.Uuid, dtNow);
         pd.DeletedObjects.Add(pdo);
 
 

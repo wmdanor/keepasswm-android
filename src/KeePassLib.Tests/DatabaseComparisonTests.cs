@@ -12,6 +12,7 @@ namespace KeePassLibTests
   /// <summary>
   /// The phone uploads a version, and another device replaces it. Did that device know the changes of the phone?
   /// </summary>
+  [Collection("LocalTimeZone")]
   public class DatabaseComparisonTests
   {
     private static readonly DateTime Start = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);

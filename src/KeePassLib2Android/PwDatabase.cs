@@ -826,10 +826,11 @@ namespace KeePassLib
         {
           foreach (PwDeletedObject pdo in list)
           {
+            DateTime delTimeUtc = PwEntryMergeUtil.TruncateToUtcSeconds(pdo.DeletionTime);
             if (!mergedDeletionTimes.TryGetValue(pdo.Uuid, out DateTime existing)
-                || pdo.DeletionTime > existing)
+                || PwEntryMergeUtil.CompareUtcSeconds(delTimeUtc, existing, false) > 0)
             {
-              mergedDeletionTimes[pdo.Uuid] = pdo.DeletionTime;
+              mergedDeletionTimes[pdo.Uuid] = delTimeUtc;
             }
           }
         }
@@ -839,7 +840,7 @@ namespace KeePassLib
         bool WillEntryBeDeleted(PwEntry entry)
         {
           return mergedDeletionTimes.TryGetValue(entry.Uuid, out DateTime delTime)
-              && TimeUtil.Compare(entry.LastModificationTime, delTime, true) < 0;
+              && PwEntryMergeUtil.CompareUtcSeconds(entry.LastModificationTime, delTime, true) < 0;
         }
 
         preplannedTwoSided = new Dictionary<PwUuid, (bool SrcWins, List<(long AssignedTimeSec, PwEntry Entry)> PlannedHistory)>();
@@ -1120,13 +1121,15 @@ namespace KeePassLib
         ppSrc = null; // changed times have been merged in
       }
 
+      bool syncMode = (mm == PwMergeMethod.Synchronize);
+
       // Delete *after* relocating, because relocating might empty
       // some groups that are marked for deletion (and objects
       // that weren't relocated yet might prevent the deletion)
-      Dictionary<PwUuid, PwDeletedObject> dDel = CreateDeletedObjectsPool();
-      if (mm == PwMergeMethod.Synchronize)
+      Dictionary<PwUuid, PwDeletedObject> dDel = CreateDeletedObjectsPool(syncMode);
+      if (syncMode)
         MergeInDeletionInfo(pdSource.m_vDeletedObjects, dDel);
-      ApplyDeletions(m_pgRootGroup, dDel);
+      ApplyDeletions(m_pgRootGroup, dDel, syncMode);
       // The list and the dictionary should be kept in sync
       Debug.Assert(m_vDeletedObjects.UCount == (uint)dDel.Count);
 
@@ -1134,7 +1137,7 @@ namespace KeePassLib
       // are required for recycle bin and entry template UUIDs
       MergeInDbProperties(pdSource, mm);
 
-      MergeInCustomIcons(pdSource, dDel);
+      MergeInCustomIcons(pdSource, dDel, syncMode);
       Debug.Assert(m_vDeletedObjects.UCount == (uint)dDel.Count);
 
       if (mm == PwMergeMethod.Synchronize)
@@ -1158,7 +1161,7 @@ namespace KeePassLib
 
 
     private void MergeInCustomIcons(PwDatabase pdSource,
-        Dictionary<PwUuid, PwDeletedObject> dDel)
+        Dictionary<PwUuid, PwDeletedObject> dDel, bool useUtcSeconds)
     {
       bool bIconsMod = false;
 
@@ -1179,7 +1182,10 @@ namespace KeePassLib
 
           if (odtT.HasValue && odtS.HasValue)
           {
-            if (odtT.Value >= odtS.Value) continue;
+            bool targetAtLeastAsNew = useUtcSeconds
+                ? (PwEntryMergeUtil.CompareUtcSeconds(odtT.Value, odtS.Value, false) >= 0)
+                : (odtT.Value >= odtS.Value);
+            if (targetAtLeastAsNew) continue;
           }
           else if (odtT.HasValue) continue;
           else if (!odtS.HasValue) continue; // Both no time
@@ -1206,7 +1212,10 @@ namespace KeePassLib
 
           DateTime? odt = ci.LastModificationTime;
 
-          if (odt.HasValue && (odt.Value > kvpDel.Value.DeletionTime))
+          bool iconNewer = odt.HasValue && (useUtcSeconds
+              ? (PwEntryMergeUtil.CompareUtcSeconds(odt.Value, kvpDel.Value.DeletionTime, false) > 0)
+              : (odt.Value > kvpDel.Value.DeletionTime));
+          if (iconNewer)
             lObsoleteDel.Add(kvpDel.Value);
           else
           {
@@ -1231,7 +1240,7 @@ namespace KeePassLib
       FixCustomIconRefs();
     }
 
-    private Dictionary<PwUuid, PwDeletedObject> CreateDeletedObjectsPool()
+    private Dictionary<PwUuid, PwDeletedObject> CreateDeletedObjectsPool(bool normalizeUtcSeconds)
     {
       Dictionary<PwUuid, PwDeletedObject> d =
           new Dictionary<PwUuid, PwDeletedObject>();
@@ -1240,13 +1249,18 @@ namespace KeePassLib
       for (int i = n - 1; i >= 0; --i)
       {
         PwDeletedObject pdo = m_vDeletedObjects.GetAt((uint)i);
+        if (normalizeUtcSeconds)
+          pdo.DeletionTime = PwEntryMergeUtil.TruncateToUtcSeconds(pdo.DeletionTime);
 
         PwDeletedObject pdoEx;
         if (d.TryGetValue(pdo.Uuid, out pdoEx))
         {
           Debug.Assert(false); // Found duplicate, which should not happen
 
-          if (pdo.DeletionTime > pdoEx.DeletionTime)
+          bool newer = normalizeUtcSeconds
+              ? (PwEntryMergeUtil.CompareUtcSeconds(pdo.DeletionTime, pdoEx.DeletionTime, false) > 0)
+              : (pdo.DeletionTime > pdoEx.DeletionTime);
+          if (newer)
             pdoEx.DeletionTime = pdo.DeletionTime;
 
           m_vDeletedObjects.RemoveAt((uint)i);
@@ -1262,24 +1276,26 @@ namespace KeePassLib
     {
       foreach (PwDeletedObject pdoSrc in lSrc)
       {
+        DateTime srcDelTimeUtc = PwEntryMergeUtil.TruncateToUtcSeconds(pdoSrc.DeletionTime);
         PwDeletedObject pdoOrg;
         if (dOrgDel.TryGetValue(pdoSrc.Uuid, out pdoOrg)) // Update
         {
           Debug.Assert(pdoOrg.Uuid.Equals(pdoSrc.Uuid));
 
-          if (pdoSrc.DeletionTime > pdoOrg.DeletionTime)
-            pdoOrg.DeletionTime = pdoSrc.DeletionTime;
+          if (PwEntryMergeUtil.CompareUtcSeconds(srcDelTimeUtc, pdoOrg.DeletionTime, false) > 0)
+            pdoOrg.DeletionTime = srcDelTimeUtc;
         }
         else // Add
         {
-          m_vDeletedObjects.Add(pdoSrc);
-          dOrgDel[pdoSrc.Uuid] = pdoSrc;
+          PwDeletedObject pdoNew = new PwDeletedObject(pdoSrc.Uuid, srcDelTimeUtc);
+          m_vDeletedObjects.Add(pdoNew);
+          dOrgDel[pdoNew.Uuid] = pdoNew;
         }
       }
     }
 
     private void ApplyDeletions<T>(PwObjectList<T> l, Predicate<T> fCanDelete,
-        Dictionary<PwUuid, PwDeletedObject> dOrgDel)
+        Dictionary<PwUuid, PwDeletedObject> dOrgDel, bool useUtcSeconds)
         where T : class, ITimeLogger, IStructureItem, IDeepCloneable<T>
     {
       int n = (int)l.UCount;
@@ -1294,8 +1310,10 @@ namespace KeePassLib
         {
           Debug.Assert(t.Uuid.Equals(pdo.Uuid));
 
-          bool bDel = (TimeUtil.Compare(t.LastModificationTime,
-              pdo.DeletionTime, true) < 0);
+          int cmp = useUtcSeconds
+              ? PwEntryMergeUtil.CompareUtcSeconds(t.LastModificationTime, pdo.DeletionTime, true)
+              : TimeUtil.Compare(t.LastModificationTime, pdo.DeletionTime, true);
+          bool bDel = (cmp < 0);
           bDel &= fCanDelete(t);
 
           if (bDel) l.RemoveAt((uint)i);
@@ -1333,15 +1351,15 @@ namespace KeePassLib
     // to avoid implicit deletions;
     // https://sourceforge.net/p/keepass/bugs/1499/
     private void ApplyDeletions(PwGroup pgContainer,
-        Dictionary<PwUuid, PwDeletedObject> dOrgDel)
+        Dictionary<PwUuid, PwDeletedObject> dOrgDel, bool useUtcSeconds)
     {
       foreach (PwGroup pg in pgContainer.Groups) // Post-order traversal
       {
-        ApplyDeletions(pg, dOrgDel);
+        ApplyDeletions(pg, dOrgDel, useUtcSeconds);
       }
 
-      ApplyDeletions<PwGroup>(pgContainer.Groups, PwDatabase.SafeCanDeleteGroup, dOrgDel);
-      ApplyDeletions<PwEntry>(pgContainer.Entries, PwDatabase.SafeCanDeleteEntry, dOrgDel);
+      ApplyDeletions<PwGroup>(pgContainer.Groups, PwDatabase.SafeCanDeleteGroup, dOrgDel, useUtcSeconds);
+      ApplyDeletions<PwEntry>(pgContainer.Entries, PwDatabase.SafeCanDeleteEntry, dOrgDel, useUtcSeconds);
     }
 
     private void RelocateGroups(PwObjectPoolEx ppOrg, PwObjectPoolEx ppSrc)

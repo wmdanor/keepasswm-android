@@ -22,6 +22,7 @@ namespace KeePassLibTests
   /// duplicate entry UUIDs, attachment budget skip, multi-batch equivalence, Host App Verification,
   /// and 1,000x10 performance budget.
   /// </summary>
+  [Collection("LocalTimeZone")]
   public class MergeDifferentialTests
   {
     private static readonly PwUuid FixedRootUuid = new PwUuid(Convert.FromHexString("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
@@ -789,37 +790,59 @@ namespace KeePassLibTests
     [Fact]
     public void Differential_SubSecondAndLocalTimeDeletionTimestamps_NormalizeToUtcWholeSeconds()
     {
-      // 1) Verify CapturePreMerge normalizes both Local-kind and fractional sub-second deletion
-      //    timestamps to UTC whole seconds (note: upstream TimeUtil.Compare Debug.Asserts
-      //    dtA.Kind == dtB.Kind inside PwDatabase.MergeIn, so Local-kind is asserted on CapturePreMerge).
+      // Verify Local-kind, Unspecified-kind, and fractional sub-second deletion timestamps
+      // normalize identically in PwDatabase.MergeIn (Synchronize) and MergeShadowCheck (Rust).
       const long BaseSec = 1766700000L;
-      PwUuid localKindId = DeterministicEntryUuid(800);
-      PwDatabase localOnlyDb = CreateEmptySyncDb(10, -1);
-      DateTime localKindDel = DateTimeOffset.FromUnixTimeSeconds(BaseSec).UtcDateTime.AddMilliseconds(500).ToLocalTime();
-      localOnlyDb.DeletedObjects.Add(new PwDeletedObject(localKindId, localKindDel));
-      PreMergeSnapshot localSnap = MergeShadowCheck.CapturePreMerge(localOnlyDb, CreateEmptySyncDb(10, -1));
-      Assert.True(localSnap.Valid);
-      Assert.Equal(BaseSec, localSnap.LocalDeleted[Convert.ToHexString(localKindId.UuidBytes).ToLowerInvariant()]);
-
-      // 2) Full C#-vs-Rust differential check on UTC tombstones with fractional sub-second components.
       PwUuid delWinsId = DeterministicEntryUuid(801);
       PwUuid editWinsId = DeterministicEntryUuid(802);
+      PwUuid sameSecSubSecId = DeterministicEntryUuid(803);
+      PwUuid localDelWinsId = DeterministicEntryUuid(804);
+      PwUuid localEditWinsId = DeterministicEntryUuid(805);
+      PwUuid unspecDelId = DeterministicEntryUuid(806);
 
       PwDatabase localDb = CreateEmptySyncDb(10, -1);
       PwDatabase remoteDb = CreateEmptySyncDb(10, -1);
 
+      // 1) UTC sub-second tombstone strictly newer than edit -> deleted
       localDb.RootGroup.AddEntry(BuildVariantEntry(delWinsId, 1, BaseSec), true);
       DateTime delWinsUtc = DateTimeOffset.FromUnixTimeSeconds(BaseSec + 60).UtcDateTime.AddMilliseconds(750);
       remoteDb.DeletedObjects.Add(new PwDeletedObject(delWinsId, delWinsUtc));
 
+      // 2) UTC sub-second tombstone strictly older than edit -> edit survives
       localDb.RootGroup.AddEntry(BuildVariantEntry(editWinsId, 2, BaseSec + 60), true);
       DateTime editLosesUtc = DateTimeOffset.FromUnixTimeSeconds(BaseSec).UtcDateTime.AddMilliseconds(500);
       remoteDb.DeletedObjects.Add(new PwDeletedObject(editWinsId, editLosesUtc));
+
+      // 3) Same UTC second: whole-second edit vs sub-second (+750ms) tombstone -> edit survives (edit >= del)
+      localDb.RootGroup.AddEntry(BuildVariantEntry(sameSecSubSecId, 3, BaseSec + 30), true);
+      DateTime sameSecSubSecUtc = DateTimeOffset.FromUnixTimeSeconds(BaseSec + 30).UtcDateTime.AddMilliseconds(750);
+      remoteDb.DeletedObjects.Add(new PwDeletedObject(sameSecSubSecId, sameSecSubSecUtc));
+
+      // 4) DateTimeKind.Local tombstone newer than edit -> deleted
+      localDb.RootGroup.AddEntry(BuildVariantEntry(localDelWinsId, 4, BaseSec), true);
+      DateTime localDelWins = DateTimeOffset.FromUnixTimeSeconds(BaseSec + 60).UtcDateTime.AddMilliseconds(500).ToLocalTime();
+      remoteDb.DeletedObjects.Add(new PwDeletedObject(localDelWinsId, localDelWins));
+
+      // 5) DateTimeKind.Local tombstone at same UTC second (+900ms) as edit -> edit survives
+      localDb.RootGroup.AddEntry(BuildVariantEntry(localEditWinsId, 5, BaseSec + 90), true);
+      DateTime localEditTies = DateTimeOffset.FromUnixTimeSeconds(BaseSec + 90).UtcDateTime.AddMilliseconds(900).ToLocalTime();
+      remoteDb.DeletedObjects.Add(new PwDeletedObject(localEditWinsId, localEditTies));
+
+      // 6) DateTimeKind.Unspecified tombstone newer than edit -> deleted
+      localDb.RootGroup.AddEntry(BuildVariantEntry(unspecDelId, 6, BaseSec), true);
+      DateTime unspecDel = DateTime.SpecifyKind(
+          DateTimeOffset.FromUnixTimeSeconds(BaseSec + 120).UtcDateTime.AddMilliseconds(400),
+          DateTimeKind.Unspecified);
+      remoteDb.DeletedObjects.Add(new PwDeletedObject(unspecDelId, unspecDel));
 
       PreMergeSnapshot pre = MergeShadowCheck.CapturePreMerge(localDb, remoteDb);
       Assert.True(pre.Valid);
       Assert.Equal(BaseSec + 60, pre.RemoteDeleted[Convert.ToHexString(delWinsId.UuidBytes).ToLowerInvariant()]);
       Assert.Equal(BaseSec, pre.RemoteDeleted[Convert.ToHexString(editWinsId.UuidBytes).ToLowerInvariant()]);
+      Assert.Equal(BaseSec + 30, pre.RemoteDeleted[Convert.ToHexString(sameSecSubSecId.UuidBytes).ToLowerInvariant()]);
+      Assert.Equal(BaseSec + 60, pre.RemoteDeleted[Convert.ToHexString(localDelWinsId.UuidBytes).ToLowerInvariant()]);
+      Assert.Equal(BaseSec + 90, pre.RemoteDeleted[Convert.ToHexString(localEditWinsId.UuidBytes).ToLowerInvariant()]);
+      Assert.Equal(BaseSec + 120, pre.RemoteDeleted[Convert.ToHexString(unspecDelId.UuidBytes).ToLowerInvariant()]);
 
       PwDatabase postLocal = CloneDatabase(localDb);
       PwDatabase postRemote = CloneDatabase(remoteDb);
@@ -827,7 +850,19 @@ namespace KeePassLibTests
       postRemote.MergeIn(CloneDatabase(localDb), PwMergeMethod.Synchronize, null);
 
       ShadowComparisonResult result = MergeShadowCheck.RunShadowCheck(pre, postLocal, postRemote);
-      Assert.True(result.Matched, $"Sub-second deletion mismatch: {string.Join(", ", result.CategoryCounts.Keys)}");
+      Assert.True(result.Matched, $"Sub-second/local deletion mismatch: {string.Join(", ", result.CategoryCounts.Keys)}");
+
+      // Surviving tombstones must be normalized to whole-second UTC.
+      foreach (PwDeletedObject pdo in postLocal.DeletedObjects)
+      {
+        Assert.Equal(DateTimeKind.Utc, pdo.DeletionTime.Kind);
+        Assert.Equal(0L, pdo.DeletionTime.Ticks % TimeSpan.TicksPerSecond);
+      }
+      foreach (PwDeletedObject pdo in postRemote.DeletedObjects)
+      {
+        Assert.Equal(DateTimeKind.Utc, pdo.DeletionTime.Kind);
+        Assert.Equal(0L, pdo.DeletionTime.Ticks % TimeSpan.TicksPerSecond);
+      }
     }
   }
 }
