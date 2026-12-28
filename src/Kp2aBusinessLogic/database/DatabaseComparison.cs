@@ -25,6 +25,12 @@ namespace keepass2android
           || IsNewer(own.EntryTemplatesGroupChanged, other.EntryTemplatesGroupChanged))
         return false;
 
+      if (PwEntryMergeUtil.ResolveEffectiveHistoryLimit(other.HistoryMaxItems, own.HistoryMaxItems)
+              != PwEntryMergeUtil.NormalizeHistoryLimit(other.HistoryMaxItems)
+          || PwEntryMergeUtil.ResolveEffectiveHistoryLimit(other.HistoryMaxSize, own.HistoryMaxSize)
+              != PwEntryMergeUtil.NormalizeHistoryLimit(other.HistoryMaxSize))
+        return false;
+
       var deletions = new Dictionary<PwUuid, DateTime>();
       foreach (PwDeletedObject deleted in other.DeletedObjects)
       {

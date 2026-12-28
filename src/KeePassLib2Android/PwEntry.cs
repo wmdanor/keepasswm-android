@@ -729,36 +729,8 @@ namespace KeePassLib
         if (!pe.Uuid.Equals(pu)) { Debug.Assert(false); pe.Uuid = pu; }
       }
 
-      bool bDeleted = false;
-
-      int nMaxItems = pwSettings.HistoryMaxItems;
-      if (nMaxItems >= 0)
-      {
-        while (m_lHistory.UCount > (uint)nMaxItems)
-        {
-          RemoveOldestBackup();
-          bDeleted = true;
-        }
-      }
-
-      long lMaxSize = pwSettings.HistoryMaxSize;
-      if (lMaxSize >= 0)
-      {
-        while (true)
-        {
-          ulong uHistSize = 0;
-          foreach (PwEntry pe in m_lHistory) { uHistSize += pe.GetSize(); }
-
-          if (uHistSize > (ulong)lMaxSize)
-          {
-            RemoveOldestBackup();
-            bDeleted = true;
-          }
-          else break;
-        }
-      }
-
-      return bDeleted;
+      return PwEntryMergeUtil.PruneHistoryByCanonicalLimits(
+          m_lHistory, pwSettings.HistoryMaxItems, pwSettings.HistoryMaxSize);
     }
 
     private void RemoveOldestBackup()
