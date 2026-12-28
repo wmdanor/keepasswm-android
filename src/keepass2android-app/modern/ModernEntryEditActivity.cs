@@ -83,6 +83,7 @@ namespace keepass2android.modern
     private readonly List<LinkRow> _links = new List<LinkRow>();
     private bool _linksChanged;
     private Dialog? _appPicker;
+    private Dialog? _folderPicker;
     private readonly Dictionary<string, ProtectedBinary> _binaries = new Dictionary<string, ProtectedBinary>(StringComparer.Ordinal);
 
     private string _totpUriValue = string.Empty;
@@ -1749,8 +1750,9 @@ namespace keepass2android.modern
       {
         lock (App.Kp2a.LiveDatabaseEditLock)
         {
+          PwGroup? liveTargetGroup = null;
           if (_targetGroup == null
-              || !db.GroupsById.TryGetValue(_targetGroup.Uuid, out PwGroup? liveTargetGroup)
+              || !db.GroupsById.TryGetValue(_targetGroup.Uuid, out liveTargetGroup)
               || !ReferenceEquals(liveTargetGroup, _targetGroup))
           {
             targetFolderMissing = true;
