@@ -46,14 +46,17 @@ namespace KeePassLibTests
 
     private sealed class TestDeleteRunnable : DeleteRunnable
     {
-      public TestDeleteRunnable(Database db, IKp2aApp app)
+      private readonly bool _canRecycle;
+
+      public TestDeleteRunnable(Database db, IKp2aApp app, bool canRecycle = false)
           : base(null, app)
       {
+        _canRecycle = canRecycle;
         SetMembers(db);
-        DeletePermanently = true;
+        DeletePermanently = !canRecycle;
       }
 
-      public override bool CanRecycle => false;
+      public override bool CanRecycle => _canRecycle;
       protected override UiStringKey QuestionRecycleResourceId => UiStringKey.AskDeletePermanentlyEntry;
       protected override UiStringKey QuestionNoRecycleResourceId => UiStringKey.AskDeletePermanentlyEntryNoRecycle;
       public override UiStringKey StatusMessage => UiStringKey.DeletingEntry;
@@ -113,6 +116,9 @@ namespace KeePassLibTests
       copy.RootGroup = source.RootGroup.CloneDeep();
       copy.HistoryMaxItems = source.HistoryMaxItems;
       copy.HistoryMaxSize = source.HistoryMaxSize;
+      copy.RecycleBinEnabled = source.RecycleBinEnabled;
+      copy.RecycleBinUuid = source.RecycleBinUuid;
+      copy.RecycleBinChanged = source.RecycleBinChanged;
       copy.DeletedObjects.Clear();
       foreach (PwDeletedObject del in source.DeletedObjects)
         copy.DeletedObjects.Add(del.CloneDeep());
@@ -546,6 +552,95 @@ namespace KeePassLibTests
 
         ShadowComparisonResult shadow = MergeShadowCheck.RunShadowCheck(pre, postLocal, postRemote);
         Assert.True(shadow.Matched, $"End-to-end TZ={tzId} mismatch: {string.Join(", ", shadow.CategoryCounts.Keys)}");
+      });
+    }
+
+    [Theory]
+    [InlineData("Etc/GMT-5")] // UTC+05:00
+    [InlineData("Etc/GMT+5")] // UTC-05:00
+    public void DeleteRunnable_EnsureRecycleBinExists_UpdatesRecycleBinChangedToUtcSecondsAndSyncs(string tzId)
+    {
+      RunWithTimeZone(tzId, () =>
+      {
+        Assert.NotEqual(TimeSpan.Zero, TimeZoneInfo.Local.BaseUtcOffset);
+
+        // 1. Recycling an entry when no Recycle Bin exists yet creates one and stamps RecycleBinChanged (UTC whole seconds).
+        PwDatabase pd = CreateDb();
+        pd.RecycleBinEnabled = true;
+        pd.RecycleBinUuid = PwUuid.Zero;
+        pd.RecycleBinChanged = FixedRootTime;
+        PwEntry entry = CreateEntry(new PwUuid(true), "RecycledEntry", FixedRootTime);
+        pd.RootGroup.AddEntry(entry, true);
+
+        PwDatabase staleRemote = CloneDb(pd);
+        staleRemote.RecycleBinEnabled = true;
+        staleRemote.RecycleBinUuid = PwUuid.Zero;
+        staleRemote.RecycleBinChanged = FixedRootTime;
+
+        var db = new Database
+        {
+          KpDatabase = pd,
+          Root = pd.RootGroup,
+          Ioc = pd.IOConnectionInfo,
+        };
+        db.EntriesById[entry.Uuid] = entry;
+        db.Elements.Add(entry);
+
+        var recycler = new TestDeleteRunnable(db, new FakeKp2aApp(), canRecycle: true);
+        var touched = new List<PwGroup>();
+
+        DateTime beforeUtcSec = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+        recycler.DeleteEntryNow(entry, touched);
+        DateTime afterUtcSec = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+
+        Assert.NotEqual(PwUuid.Zero, pd.RecycleBinUuid);
+        PwGroup createdBin = pd.RootGroup.FindGroup(pd.RecycleBinUuid, true);
+        Assert.NotNull(createdBin);
+        Assert.Same(createdBin, entry.ParentGroup);
+        Assert.Equal(DateTimeKind.Utc, pd.RecycleBinChanged.Kind);
+        Assert.Equal(0L, pd.RecycleBinChanged.Ticks % TimeSpan.TicksPerSecond);
+        Assert.InRange(pd.RecycleBinChanged, beforeUtcSec, afterUtcSec);
+        Assert.True(pd.RecycleBinChanged > FixedRootTime);
+
+        // DatabaseComparison must detect the newly created Recycle Bin and MergeInDbProperties must adopt it.
+        Assert.False(DatabaseComparison.ContainsAllChanges(staleRemote, pd));
+        staleRemote.MergeIn(CloneDb(pd), PwMergeMethod.Synchronize, null);
+        Assert.Equal(pd.RecycleBinUuid, staleRemote.RecycleBinUuid);
+        Assert.Equal(pd.RecycleBinChanged, staleRemote.RecycleBinChanged);
+
+        // 2. Recycling a group when no Recycle Bin exists yet also stamps RecycleBinChanged (UTC whole seconds).
+        PwDatabase pdGroup = CreateDb();
+        pdGroup.RecycleBinEnabled = true;
+        pdGroup.RecycleBinUuid = PwUuid.Zero;
+        pdGroup.RecycleBinChanged = FixedRootTime;
+        var grp = new PwGroup(true, true, "RecycledGroup", PwIcon.Folder)
+        {
+          CreationTime = FixedRootTime,
+          LastModificationTime = FixedRootTime,
+          LastAccessTime = FixedRootTime,
+          LocationChanged = FixedRootTime,
+        };
+        pdGroup.RootGroup.AddGroup(grp, true);
+
+        var dbGroup = new Database
+        {
+          KpDatabase = pdGroup,
+          Root = pdGroup.RootGroup,
+          Ioc = pdGroup.IOConnectionInfo,
+        };
+        var groupRecycler = new TestDeleteRunnable(dbGroup, new FakeKp2aApp(), canRecycle: true);
+        var groupTouched = new List<PwGroup>();
+        var permDeleted = new List<PwGroup>();
+
+        DateTime beforeGrpSec = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+        Assert.True(groupRecycler.DeleteGroupNow(grp, groupTouched, permDeleted));
+        DateTime afterGrpSec = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+
+        Assert.NotEqual(PwUuid.Zero, pdGroup.RecycleBinUuid);
+        Assert.Equal(DateTimeKind.Utc, pdGroup.RecycleBinChanged.Kind);
+        Assert.Equal(0L, pdGroup.RecycleBinChanged.Ticks % TimeSpan.TicksPerSecond);
+        Assert.InRange(pdGroup.RecycleBinChanged, beforeGrpSec, afterGrpSec);
+        Assert.True(pdGroup.RecycleBinChanged > FixedRootTime);
       });
     }
   }

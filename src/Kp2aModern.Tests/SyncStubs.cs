@@ -344,12 +344,13 @@ namespace keepass2android
 
   /// <summary>
   /// The file is one line for each entry. If the first line starts with "#", it has the time when the master password
-  /// was changed and the password itself.
+  /// was changed and the password itself. Lines starting with "-" represent permanent deletion tombstones.
   /// </summary>
   public class Database
   {
     public IOConnectionInfo Ioc { get; init; } = new IOConnectionInfo();
     public SortedSet<string> Lines { get; set; } = new SortedSet<string>();
+    public SortedSet<string> DeletedLines { get; set; } = new SortedSet<string>();
     public Database KpDatabase => this;
     public CompositeKey MasterKey { get; set; } = new CompositeKey("");
     public OtherVersionState OtherVersion { get; set; } = new OtherVersionState();
@@ -451,7 +452,8 @@ namespace keepass2android
       }
       if (password != key.Password)
         throw new InvalidCompositeKeyException();
-      result.Lines = new SortedSet<string>(lines);
+      result.Lines = new SortedSet<string>(lines.Where(l => !l.StartsWith('-')));
+      result.DeletedLines = new SortedSet<string>(lines.Where(l => l.StartsWith('-')).Select(l => l[1..]));
       return result;
     }
 
@@ -480,7 +482,13 @@ namespace keepass2android
     public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion)
     {
       var other = OpenOtherVersion(otherVersion);
-      return other.MasterKey != MasterKey || (hasOwnVersion && !other.Lines.IsSupersetOf(Lines));
+      if (other.MasterKey != MasterKey)
+        return true;
+      if (!hasOwnVersion)
+        return false;
+      bool missingLive = Lines.Any(l => !other.Lines.Contains(l) && !other.DeletedLines.Contains(l));
+      bool missingDeletion = DeletedLines.Any(d => other.Lines.Contains(d) || !other.DeletedLines.Contains(d));
+      return missingLive || missingDeletion;
     }
 
     public int ShadowCheckCallCount { get; private set; }
@@ -490,7 +498,9 @@ namespace keepass2android
     public void MergeOtherVersion(Stream otherVersion, bool ownKeyWinsTie = false)
     {
       var other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+      DeletedLines.UnionWith(other.DeletedLines);
       Lines.UnionWith(other.Lines);
+      Lines.ExceptWith(DeletedLines);
       if (!UsesKeyOf(other, ownKeyWinsTie))
         return;
       OtherVersion.RememberMasterKey(MasterKey);
@@ -552,7 +562,8 @@ namespace keepass2android
       SaveCount++;
       using var transaction = storage.OpenWriteTransaction(Ioc, UseFileTransaction);
       string header = MasterKey.Password == "" ? "" : "#" + MasterKeyChanged + MasterKey.Password + "\n";
-      transaction.OpenFile().Write(Encoding.UTF8.GetBytes(header + string.Join('\n', Lines)));
+      var serialized = Lines.Concat(DeletedLines.Select(d => "-" + d));
+      transaction.OpenFile().Write(Encoding.UTF8.GetBytes(header + string.Join('\n', serialized)));
       transaction.CommitWrite();
     }
   }

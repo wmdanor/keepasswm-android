@@ -117,6 +117,7 @@ namespace keepass2android
         Db.GroupsById[pgRecycleBin.Uuid] = pgRecycleBin;
         Db.Elements.Add(pgRecycleBin);
         Db.KpDatabase.RecycleBinUuid = pgRecycleBin.Uuid;
+        Db.KpDatabase.RecycleBinChanged = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
 
         bGroupListUpdateRequired = true;
       }

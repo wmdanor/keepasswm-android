@@ -1480,6 +1480,52 @@ namespace Kp2aModern.Tests
       }
     }
 
+    [Fact]
+    public void PermanentDeletion_StaleRemoteWithLiveEntryTriggersMergeInsteadOfFastForwardResurrection()
+    {
+      // Initial shared state with an entry that Android will permanently delete.
+      _app.Database.Lines.Add("entry-to-delete");
+      _app.Database.SaveData(_app.Storage());
+      Assert.Contains("entry-to-delete", OnServer);
+
+      // Android permanently deletes "entry-to-delete" and uploads cleanly (HasLocalChanges=false, HasOwnVersion=true).
+      _app.Database.Lines.Remove("entry-to-delete");
+      _app.Database.DeletedLines.Add("entry-to-delete");
+      _app.Database.SaveData(_app.Storage());
+      Assert.False(_app.Storage().HasLocalChanges(_app.Database.Ioc));
+      Assert.True(_app.Storage().HasOwnVersion(_app.Database.Ioc));
+      Assert.DoesNotContain("entry-to-delete", OnServer);
+      Assert.Contains("-entry-to-delete", OnServer);
+
+      // Another device uploads a stale copy that still contains live "entry-to-delete" plus its own new entry.
+      _server.Content = Text("shared", "entry-to-delete", "from desktop");
+      int uploads = 0;
+      _server.BeforeReplace = () => uploads++;
+
+      // SynchronizeCachedDatabase MUST detect needsMerge=true (NOT fast-forward resurrect "entry-to-delete"),
+      // merge the deletion, preserve "from desktop", and upload the merged deletion back to the server.
+      Assert.True(Sync().Success);
+      Assert.Equal(1, uploads);
+      Assert.DoesNotContain("entry-to-delete", OnServer);
+      Assert.Contains("-entry-to-delete", OnServer);
+      Assert.Contains("from desktop", OnServer);
+      Assert.DoesNotContain("entry-to-delete", _app.Database.Lines);
+      Assert.Contains("entry-to-delete", _app.Database.DeletedLines);
+      Assert.Contains("from desktop", _app.Database.Lines);
+      Assert.False(_app.Storage().HasLocalChanges(_app.Database.Ioc));
+
+      // Once another device syncs that deletion and uploads a newer change containing the tombstone,
+      // Android fast-forwards cleanly with zero uploads and clears HasOwnVersion.
+      _server.Content = Text("shared", "from desktop", "from desktop 2", "-entry-to-delete");
+      _server.BeforeReplace = () => Assert.Fail("Remote already contains the deletion; must fast-forward without uploading");
+
+      Assert.True(Sync().Success);
+      Assert.DoesNotContain("entry-to-delete", _app.Database.Lines);
+      Assert.Contains("entry-to-delete", _app.Database.DeletedLines);
+      Assert.Contains("from desktop 2", _app.Database.Lines);
+      Assert.False(_app.Storage().HasOwnVersion(_app.Database.Ioc));
+    }
+
     private sealed class InterruptAfterMergeWatcher(IDatabaseModificationWatcher inner) : IDatabaseModificationWatcher
     {
       public void BeforeModifyDatabases() => inner.BeforeModifyDatabases();
@@ -1525,7 +1571,11 @@ namespace Kp2aModern.Tests
             throw new InvalidOperationException("The database was closed while it was loaded again.");
           return Database = new Database
           {
-            Ioc = ioc, Lines = opened.Lines, MasterKey = key, MasterKeyChanged = opened.MasterKeyChanged
+            Ioc = ioc,
+            Lines = opened.Lines,
+            DeletedLines = opened.DeletedLines,
+            MasterKey = key,
+            MasterKeyChanged = opened.MasterKeyChanged,
           };
         }
         finally
