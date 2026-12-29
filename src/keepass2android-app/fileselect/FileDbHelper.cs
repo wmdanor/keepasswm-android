@@ -110,15 +110,23 @@ namespace keepass2android
       mDb.Close();
     }
 
+    private static string NormalizeStoredPath(string path)
+    {
+      return keepass2android.modern.Core.UriCredentialSanitizer.IsSftpUri(path)
+          ? keepass2android.modern.Core.UriCredentialSanitizer.StripCredentials(path)
+          : path;
+    }
+
     public long CreateFile(IOConnectionInfo ioc, string keyFile, bool updateLastUsageTimestamp, string displayName = "")
     {
+      string pathToStore = NormalizeStoredPath(ioc.Path);
 
       // Check to see if this filename is already used
       ICursor cursor;
       try
       {
         cursor = mDb.Query(true, FileTable, new[] { KeyFileId },
-        KeyFileFilename + "=?", new[] { ioc.Path }, null, null, null, null);
+        KeyFileFilename + "=?", new[] { pathToStore }, null, null, null, null);
       }
       catch (Exception)
       {
@@ -160,7 +168,7 @@ namespace keepass2android
       else
       {
         var vals = new ContentValues();
-        vals.Put(KeyFileFilename, ioc.Path);
+        vals.Put(KeyFileFilename, pathToStore);
         vals.Put(KeyFileKeyfile, keyFile);
         vals.Put(KeyFileUsername, iocToStore.UserName);
         vals.Put(KeyFilePassword, iocToStore.Password);
@@ -214,7 +222,10 @@ namespace keepass2android
 
     public void DeleteFile(String filename)
     {
-      mDb.Delete(FileTable, KeyFileFilename + " = ?", new[] { filename });
+      string normalized = NormalizeStoredPath(filename);
+      mDb.Delete(FileTable, KeyFileFilename + " = ?", new[] { normalized });
+      if (!string.Equals(normalized, filename, StringComparison.Ordinal))
+        mDb.Delete(FileTable, KeyFileFilename + " = ?", new[] { filename });
     }
     public void DeleteAll()
     {
@@ -272,8 +283,9 @@ namespace keepass2android
 
     public String GetKeyFileForFile(String name)
     {
+      string normalized = NormalizeStoredPath(name);
       ICursor cursor = mDb.Query(true, FileTable, GetColumnList(),
-      KeyFileFilename + "= ?", new[] { name }, null, null, null, null);
+      KeyFileFilename + "= ?", new[] { normalized }, null, null, null, null);
 
       if (cursor == null)
       {

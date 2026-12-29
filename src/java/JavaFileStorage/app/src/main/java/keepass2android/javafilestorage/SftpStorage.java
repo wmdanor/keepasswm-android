@@ -174,10 +174,12 @@ public class SftpStorage extends JavaFileStorageBase {
 
 	Context _appContext;
 	private final SftpPublicPrivateKeyUtils _keyUtils;
+	private final SftpCredentialStore _credentialStore;
 
 	public SftpStorage(Context appContext) {
 		_appContext = appContext;
 		_keyUtils = new SftpPublicPrivateKeyUtils(getBaseDir());
+		_credentialStore = new SftpCredentialStore(appContext);
 	}
 
 	private static final String SFTP_PROTOCOL_ID = "sftp";
@@ -795,6 +797,30 @@ public class SftpStorage extends JavaFileStorageBase {
 			ci.keyPassphrase = options.get(SFTP_KEYPASSPHRASE_OPTION_NAME);
 		}
 
+		// Migrate any legacy inline password/passphrase into Keystore-backed storage,
+		// or resolve stored credentials when the URI is already credential-free.
+		if (_credentialStore != null) {
+			if (ci.password != null && !ci.password.isEmpty()) {
+				_credentialStore.savePassword(ci.host, ci.port, ci.username, ci.password);
+			} else {
+				String storedPassword = _credentialStore.loadPassword(ci.host, ci.port, ci.username);
+				if (storedPassword != null) {
+					ci.password = storedPassword;
+				}
+			}
+
+			if (!isVaultKeyName(ci.keyName)) {
+				if (ci.keyPassphrase != null && !ci.keyPassphrase.isEmpty()) {
+					_credentialStore.savePassphrase(ci.host, ci.port, ci.username, ci.keyName, ci.keyPassphrase);
+				} else {
+					String storedPassphrase = _credentialStore.loadPassphrase(ci.host, ci.port, ci.username, ci.keyName);
+					if (storedPassphrase != null) {
+						ci.keyPassphrase = storedPassphrase;
+					}
+				}
+			}
+		}
+
 		for (String cfgKey : SSH_CFG_CSV_EXPANDABLE) {
 			if (options.containsKey(cfgKey)) {
 				ci.configOpts.put(cfgKey, options.get(cfgKey));
@@ -886,20 +912,34 @@ public class SftpStorage extends JavaFileStorageBase {
 										String kexAlgorithms, String shkAlgorithms)
 			throws UnsupportedEncodingException {
 
+		if (_credentialStore != null) {
+			if (password != null && !password.isEmpty()) {
+				_credentialStore.savePassword(host, port, username, password);
+			}
+			if (keyPassphrase != null && !keyPassphrase.isEmpty() && !isVaultKeyName(keyName)) {
+				_credentialStore.savePassphrase(host, port, username, keyName, keyPassphrase);
+			}
+		}
+
 		Map<String, String> options = new OptionMapBuilder()
 				.addOption(SFTP_CONNECT_TIMEOUT_OPTION_NAME, connectTimeoutSec, cTimeoutResolver)
 				.addOption(SFTP_KEYNAME_OPTION_NAME, keyName, nonBlankStringResolver)
-				.addOption(SFTP_KEYPASSPHRASE_OPTION_NAME, isVaultKeyName(keyName) ? null : keyPassphrase, nonBlankStringResolver)
 				.addOption(SSH_CFG_KEX, kexAlgorithms, nonBlankStringResolver)
 				.addOption(SSH_CFG_SERVER_HOST_KEY, shkAlgorithms, nonBlankStringResolver)
 				.build();
 
-		return SftpUriCodec.buildFullPath(host, port, localPath, username, password, options);
+		return SftpUriCodec.buildFullPath(host, port, localPath, username, null, options);
 	}
 
 	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
 	public static String migrateLegacyUri(String legacyUri) throws UnsupportedEncodingException {
 		return SftpUriCodec.migrateLegacyUri(legacyUri);
+	}
+
+	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
+	public String migrateLegacyUriAndExternalizeSecrets(String legacyUri) throws UnsupportedEncodingException {
+		String normalized = SftpUriCodec.migrateLegacyUri(legacyUri);
+		return _credentialStore != null ? _credentialStore.externalizeSecretsFromUri(normalized) : normalized;
 	}
 
 	private void appendOptions(StringBuilder uri, Map<String, String> opts)

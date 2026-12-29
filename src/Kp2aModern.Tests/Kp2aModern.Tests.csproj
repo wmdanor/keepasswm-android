@@ -68,6 +68,9 @@
     <Compile Include="..\keepass2android-app\modern\Core\FolderPickerModel.cs" Link="Core\FolderPickerModel.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\BrowseScrollState.cs" Link="Core\BrowseScrollState.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\RecycleBinHelper.cs" Link="Core\RecycleBinHelper.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\QuickUnlockBiometricVerifier.cs" Link="Core\QuickUnlockBiometricVerifier.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\AppTaskSecurityPolicy.cs" Link="Core\AppTaskSecurityPolicy.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\UriCredentialSanitizer.cs" Link="Core\UriCredentialSanitizer.cs" />
   </ItemGroup>
 
   <ItemGroup>
