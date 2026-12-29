@@ -201,6 +201,11 @@ namespace keepass2android.modern.Core
       return ClassifyErrorMessage(combined);
     }
 
+    private const int MaxPreRedactionRunes = 65_536;
+    private const int MaxSchemeLength = 32;
+    private const int MaxIpv6LiteralLength = 64;
+    private const int MaxDnsHostLength = 255;
+
     /// <summary>
     /// Strips control/bidi characters, redacts raw storage URLs and embedded credentials
     /// (including bracketed IPv6 hosts, space-containing credentials/paths, query strings,
@@ -212,8 +217,9 @@ namespace keepass2android.modern.Core
       if (string.IsNullOrWhiteSpace(message))
         return string.Empty;
 
-      var normalized = new StringBuilder(message.Length);
+      var normalized = new StringBuilder(Math.Min(message.Length, MaxPreRedactionRunes));
       bool lastWasSpace = true;
+      int emittedRunes = 0;
       foreach (Rune rune in message.EnumerateRunes())
       {
         UnicodeCategory category = Rune.GetUnicodeCategory(rune);
@@ -229,12 +235,18 @@ namespace keepass2android.modern.Core
           {
             normalized.Append(' ');
             lastWasSpace = true;
+            emittedRunes++;
+            if (emittedRunes >= MaxPreRedactionRunes)
+              break;
           }
           continue;
         }
 
         normalized.Append(rune.ToString());
         lastWasSpace = false;
+        emittedRunes++;
+        if (emittedRunes >= MaxPreRedactionRunes)
+          break;
       }
 
       string cleaned = normalized.ToString().Trim();
@@ -247,10 +259,6 @@ namespace keepass2android.modern.Core
 
       return TruncateRunes(redacted, MaxStatusMessageRunes);
     }
-
-    private const int MaxSchemeLength = 32;
-    private const int MaxIpv6LiteralLength = 64;
-    private const int MaxDnsHostLength = 255;
 
     private static string RedactQuotedUrls(string text)
     {
@@ -283,17 +291,7 @@ namespace keepass2android.modern.Core
 
     private static int FindQuotedUrlClose(string text, int scanStart, char quoteChar)
     {
-      int scanLimit = text.Length;
-      int nextSep = text.IndexOf("://", scanStart, StringComparison.Ordinal);
-      if (nextSep > scanStart)
-      {
-        int nextLimit = FindSchemeStart(text, scanStart, nextSep);
-        while (nextLimit > scanStart && text[nextLimit - 1] != ' ' && text[nextLimit - 1] != '"' && text[nextLimit - 1] != '\'')
-          nextLimit--;
-        if (nextLimit > scanStart && (text[nextLimit - 1] == '"' || text[nextLimit - 1] == '\''))
-          nextLimit--;
-        scanLimit = Math.Min(scanLimit, nextLimit);
-      }
+      int scanLimit = FindNextSeparateUrlLimit(text, scanStart);
 
       if (scanStart >= scanLimit)
         return -1;
@@ -465,19 +463,64 @@ namespace keepass2android.modern.Core
       return start;
     }
 
+    private static int FindNextSeparateUrlLimit(string text, int start)
+    {
+      int search = start;
+      while (search < text.Length)
+      {
+        int nextSep = text.IndexOf("://", search, StringComparison.Ordinal);
+        if (nextSep < 0)
+          return text.Length;
+
+        int schemeStart = FindSchemeStart(text, start, nextSep);
+        if (schemeStart > start && schemeStart < nextSep)
+        {
+          int boundary = schemeStart;
+          // Only step back over a key= prefix (e.g. "url=https://") when preceded by whitespace or
+          // a hard delimiter, never when preceded by query/path syntax such as '?' or '&'.
+          if (boundary > start && text[boundary - 1] == '=')
+          {
+            int keyStart = boundary - 1;
+            int minKeyStart = Math.Max(start, keyStart - MaxSchemeLength);
+            while (keyStart > minKeyStart && IsSchemeChar(text[keyStart - 1]))
+              keyStart--;
+            if (keyStart > start && IsUrlSeparatorBeforeNextUrl(text[keyStart - 1]))
+              boundary = keyStart;
+          }
+
+          if (boundary > start && IsUrlSeparatorBeforeNextUrl(text[boundary - 1]))
+          {
+            // Keep the delimiter outside the first URL (e.g. ",", ";", "(", opening quote).
+            if (text[boundary - 1] != ' ')
+              boundary--;
+            return boundary;
+          }
+        }
+
+        search = nextSep + 3;
+      }
+
+      return text.Length;
+    }
+
+    private static bool IsUrlSeparatorBeforeNextUrl(char c)
+    {
+      return c == ' '
+          || c == ','
+          || c == ';'
+          || c == '('
+          || c == ')'
+          || c == '"'
+          || c == '\''
+          || c == '<'
+          || c == '>'
+          || c == '{'
+          || c == '}';
+    }
+
     private static int FindUrlClauseLimit(string text, int start)
     {
-      int limit = text.Length;
-
-      // Stop before a subsequent URL in the same message (including optional key= / ( prefix).
-      int nextSep = text.IndexOf("://", start, StringComparison.Ordinal);
-      if (nextSep > start)
-      {
-        int nextLimit = FindSchemeStart(text, start, nextSep);
-        while (nextLimit > start && text[nextLimit - 1] != ' ')
-          nextLimit--;
-        limit = Math.Min(limit, nextLimit);
-      }
+      int limit = FindNextSeparateUrlLimit(text, start);
 
       int parenDepth = 0;
       int braceDepth = 0;
@@ -747,11 +790,19 @@ namespace keepass2android.modern.Core
 
     private static bool HasExtensionToken(ReadOnlySpan<char> token, string ext)
     {
-      int idx = token.IndexOf(ext.AsSpan(), StringComparison.OrdinalIgnoreCase);
-      if (idx < 0)
-        return false;
-      int after = idx + ext.Length;
-      return after >= token.Length || !char.IsAsciiLetterOrDigit(token[after]);
+      ReadOnlySpan<char> extSpan = ext.AsSpan();
+      int offset = 0;
+      while (offset <= token.Length - extSpan.Length)
+      {
+        int rel = token.Slice(offset).IndexOf(extSpan, StringComparison.OrdinalIgnoreCase);
+        if (rel < 0)
+          return false;
+        int after = offset + rel + extSpan.Length;
+        if (after >= token.Length || !char.IsAsciiLetterOrDigit(token[after]))
+          return true;
+        offset = offset + rel + 1;
+      }
+      return false;
     }
 
     private static bool IsSchemeChar(char c)

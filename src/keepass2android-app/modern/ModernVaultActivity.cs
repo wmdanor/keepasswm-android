@@ -3266,7 +3266,7 @@ namespace keepass2android.modern
     private void ShowSyncStatusDialog()
     {
       var db = App.Kp2a.CurrentDb;
-      if (db == null)
+      if (db == null || !App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked)
         return;
 
       var snapshot = ModernSyncStatusTracker.GetEffectiveSnapshot(db);

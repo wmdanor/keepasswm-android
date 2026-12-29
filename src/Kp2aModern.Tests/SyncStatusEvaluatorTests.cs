@@ -524,5 +524,54 @@ namespace Kp2aModern.Tests
       Assert.DoesNotContain(merged.Items, i => i.SafeLabel.Contains("Top Secret", StringComparison.OrdinalIgnoreCase));
       Assert.Equal("(Untitled entry)", merged.Items[0].SafeLabel);
     }
+
+    [Fact]
+    public void SanitizeStatusMessage_RedactsNestedQueryUrlsAndConsecutiveDelimitedUrlsWithoutSpaces()
+    {
+      // Nested URL inside query string (unquoted) must redact host, path, and query token completely
+      string nestedUnquoted = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Failed https://cloud.example/dav/db.kdbx?token=SECRET&redirect=https://other.example/cb");
+      Assert.Equal("Failed [remote location]", nestedUnquoted);
+      Assert.DoesNotContain("cloud.example", nestedUnquoted, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("SECRET", nestedUnquoted, StringComparison.Ordinal);
+      Assert.DoesNotContain("other.example", nestedUnquoted, StringComparison.OrdinalIgnoreCase);
+
+      // Nested URL inside single-quoted URL
+      string nestedQuoted = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Failed 'https://cloud.example/dav/db.kdbx?token=SECRET&redirect=https://other.example/cb'");
+      Assert.Equal("Failed '[remote location]'", nestedQuoted);
+      Assert.DoesNotContain("cloud.example", nestedQuoted, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("SECRET", nestedQuoted, StringComparison.Ordinal);
+
+      // Comma-, semicolon-, and parenthesis-separated URLs without whitespace
+      string commaSep = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error file:///data/user/0/io.github.wmdanor.keepasswm/MyVault/db.kdbx,sftp://other.example/db.kdbx");
+      Assert.Equal("Error [remote location],[remote location]", commaSep);
+
+      string semiSep = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error https://a.example/db.kdbx;https://b.example/db.kdbx");
+      Assert.Equal("Error [remote location];[remote location]", semiSep);
+
+      string parenSep = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error https://a.example/db.kdbx(https://b.example/db.kdbx)");
+      Assert.Equal("Error [remote location]([remote location])", parenSep);
+
+      // Comma-separated single-quoted URLs without whitespace
+      string commaQuoted = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Failed 'https://a.example/db','https://b.example/db'");
+      Assert.Equal("Failed '[remote location]','[remote location]'", commaQuoted);
+
+      // Token containing false-prefix extension before real .kdbx extension
+      string multiExt = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Missing sftp://u@nas/My Folder foo.kdbxa.kdbx");
+      Assert.Equal("Missing [remote location]", multiExt);
+
+      // Oversized input (>64K) is bounded early and still redacts leading URLs cleanly
+      string huge = "Error sftp://u:p@secret.example/v.kdbx " + new string('z', 200_000);
+      string hugeSanitized = SyncStatusEvaluator.SanitizeStatusMessage(huge);
+      Assert.DoesNotContain("secret.example", hugeSanitized, StringComparison.OrdinalIgnoreCase);
+      Assert.StartsWith("Error [remote location] ", hugeSanitized, StringComparison.Ordinal);
+      Assert.True(hugeSanitized.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+    }
   }
 }

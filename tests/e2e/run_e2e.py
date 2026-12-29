@@ -730,6 +730,16 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
     def test_08_lock_vault_clears_access(self) -> None:
         self.device.tap(short_id="btn_lock_vault", timeout=10.0, description="Lock Vault button")
         self.device.wait_until_gone(short_id="modern_recycler_view", timeout=15.0)
+        self.device.wait_for(
+            predicate=lambda n: n.short_id in (
+                "QuickUnlock_buttonCloseDb",
+                "QuickUnlock_password",
+                "password_edit",
+                "start_open_file",
+            ),
+            timeout=15.0,
+            description="Locked screen (QuickUnlock, PasswordActivity, or FileSelect) after locking vault",
+        )
 
         nodes = self.device.dump_nodes()
         self.assertFalse(

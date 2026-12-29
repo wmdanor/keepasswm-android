@@ -48,7 +48,7 @@ namespace keepass2android
         SyncChangeAction action,
         SyncChangeDirection direction,
         bool isGroup,
-        string safeLabel)
+        string? safeLabel)
     {
       UuidHex = uuidHex ?? string.Empty;
       Action = action;
