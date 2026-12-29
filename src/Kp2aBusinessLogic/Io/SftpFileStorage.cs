@@ -355,7 +355,7 @@ namespace keepass2android.Io
       var cts = new System.Threading.CancellationTokenSource(timeout);
       var connectCancel = new Keepass2android.Javafilestorage.SshExecCancelToken();
       Keepass2android.Javafilestorage.SshExecSession? activeSession = null;
-      bool timedOut = false;
+      bool resultClaimed = false;
 
       Task<T> opTask = Task.Run(async () =>
       {
@@ -411,18 +411,19 @@ namespace keepass2android.Io
 
       try
       {
-        return opTask.GetAwaiter().GetResult();
+        T result = opTask.GetAwaiter().GetResult();
+        resultClaimed = true;
+        return result;
       }
       catch (System.Threading.ThreadInterruptedException)
       {
+        // Route abort strictly through cts.Cancel() -> cancelReg so cancelReg.Dispose() in opTask's
+        // finally block always waits for abort callbacks before disposing JNI handles.
         try { cts.Cancel(); } catch { }
-        try { connectCancel.Cancel(); } catch { }
-        try { System.Threading.Volatile.Read(ref activeSession)?.Close(); } catch { }
         throw new Java.Lang.InterruptedException("Sync operation interrupted.");
       }
       catch (Exception e) when (cts.IsCancellationRequested)
       {
-        timedOut = true;
         throw new TimeoutException("Sync server operation timed out.", e);
       }
       catch (Java.Lang.Exception e)
@@ -435,14 +436,14 @@ namespace keepass2android.Io
       }
       finally
       {
-        if (timedOut)
-        {
-          try { connectCancel.Cancel(); } catch { }
-          try { System.Threading.Volatile.Read(ref activeSession)?.Close(); } catch { }
-        }
+        bool claimed = resultClaimed;
         _ = opTask.ContinueWith(
-            _ =>
+            completed =>
             {
+              if (!claimed && completed.Status == TaskStatus.RanToCompletion && completed.Result is IDisposable unclaimed)
+              {
+                try { unclaimed.Dispose(); } catch { }
+              }
               try { connectCancel.Cancel(); } catch { }
               try { connectCancel.Dispose(); } catch { }
               try { cts.Dispose(); } catch { }
