@@ -61,8 +61,99 @@ namespace keepass2android.modern
     private string? _activePath;
     private bool _disposed;
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
-    private Keepass2android.Javafilestorage.SshExecSession? _activeSession;
-    private Keepass2android.Javafilestorage.SshExecCancelToken? _activeConnectCancel;
+    private sealed class PushAttemptHandle
+    {
+      private readonly object _lock = new object();
+      private Keepass2android.Javafilestorage.SshExecCancelToken? _connectCancel;
+      private Keepass2android.Javafilestorage.SshExecSession? _session;
+      private bool _aborted;
+      private bool _disposed;
+
+      public PushAttemptHandle(Keepass2android.Javafilestorage.SshExecCancelToken connectCancel)
+      {
+        _connectCancel = connectCancel;
+      }
+
+      public bool TryAttachSession(Keepass2android.Javafilestorage.SshExecSession session)
+      {
+        bool closeNow = false;
+        lock (_lock)
+        {
+          if (_aborted || _disposed)
+          {
+            closeNow = true;
+          }
+          else
+          {
+            _session = session;
+          }
+        }
+        if (closeNow)
+        {
+          try { session.Close(); } catch { }
+          try { session.Dispose(); } catch { }
+          return false;
+        }
+        return true;
+      }
+
+      /// <summary>
+      /// Safely cancels an in-flight connect and/or closes the live session off the UI thread.
+      /// Synchronized against <see cref="CloseAndDispose"/> so JNI objects are never disposed
+      /// while teardown is invoking Java methods on them.
+      /// </summary>
+      public void AbortOffThread()
+      {
+        lock (_lock)
+        {
+          _aborted = true;
+          if (_disposed)
+            return;
+
+          if (_connectCancel != null)
+          {
+            try { _connectCancel.Cancel(); } catch { }
+          }
+          if (_session != null)
+          {
+            try { _session.Close(); } catch { }
+          }
+        }
+      }
+
+      /// <summary>
+      /// Invoked strictly from <see cref="RunPushLoopAsync"/>'s background finally block once the
+      /// attempt finishes, closing and releasing JNI handles safely.
+      /// </summary>
+      public void CloseAndDispose()
+      {
+        lock (_lock)
+        {
+          _aborted = true;
+          if (_disposed)
+            return;
+          _disposed = true;
+
+          Keepass2android.Javafilestorage.SshExecCancelToken? cancel = _connectCancel;
+          Keepass2android.Javafilestorage.SshExecSession? session = _session;
+          _connectCancel = null;
+          _session = null;
+
+          if (cancel != null)
+          {
+            try { cancel.Cancel(); } catch { }
+            try { cancel.Dispose(); } catch { }
+          }
+          if (session != null)
+          {
+            try { session.Close(); } catch { }
+            try { session.Dispose(); } catch { }
+          }
+        }
+      }
+    }
+
+    private PushAttemptHandle? _activeHandle;
 #endif
 
     public ModernSyncPushController()
@@ -93,6 +184,8 @@ namespace keepass2android.modern
       }
 
       string targetPath = db.Ioc.Path;
+      CancellationTokenSource? prevCts = null;
+      PushAttemptHandle? prevHandle = null;
       CancellationTokenSource newCts;
       lock (_gate)
       {
@@ -101,11 +194,13 @@ namespace keepass2android.modern
         if (_cts != null && !_cts.IsCancellationRequested && string.Equals(_activePath, targetPath, StringComparison.Ordinal))
           return;
 
-        StopLocked();
+        DetachLocked(out prevCts, out prevHandle);
         newCts = new CancellationTokenSource();
         _cts = newCts;
         _activePath = targetPath;
       }
+
+      DispatchTeardownOffUiThread(prevCts, prevHandle);
 
       IOConnectionInfo iocSnapshot = db.Ioc.CloneDeep();
       _ = Task.Run(() => RunPushLoopAsync(activity, db, iocSnapshot, isActivityResumed, isNetworkAllowed, newCts));
@@ -116,49 +211,96 @@ namespace keepass2android.modern
 
     public void Stop()
     {
+      CancellationTokenSource? cts;
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      PushAttemptHandle? handle;
       lock (_gate)
       {
-        StopLocked();
+        DetachLocked(out cts, out handle);
       }
+      DispatchTeardownOffUiThread(cts, handle);
+#else
+      lock (_gate)
+      {
+        DetachLocked(out cts);
+      }
+      DispatchTeardownOffUiThread(cts);
+#endif
     }
 
     public void Dispose()
     {
+      CancellationTokenSource? cts;
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      PushAttemptHandle? handle;
       lock (_gate)
       {
         _disposed = true;
-        StopLocked();
+        DetachLocked(out cts, out handle);
       }
+      DispatchTeardownOffUiThread(cts, handle);
+#else
+      lock (_gate)
+      {
+        _disposed = true;
+        DetachLocked(out cts);
+      }
+      DispatchTeardownOffUiThread(cts);
+#endif
       lock (ActiveControllersLock)
       {
         ActiveControllers.Remove(this);
       }
     }
 
-    private void StopLocked()
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+    private void DetachLocked(out CancellationTokenSource? cts, out PushAttemptHandle? handle)
     {
       _activePath = null;
-      CancellationTokenSource? cts = _cts;
+      cts = _cts;
       _cts = null;
-      if (cts != null)
+      handle = _activeHandle;
+      _activeHandle = null;
+    }
+
+    private static void DispatchTeardownOffUiThread(CancellationTokenSource? cts, PushAttemptHandle? handle)
+    {
+      if (cts == null && handle == null)
+        return;
+
+      // Always run socket/JSch close and CancellationToken callbacks off the Android UI thread
+      // so App.Kp2a.Lock() / OnPause() / OnDestroy() never trigger main-thread network I/O or ANR.
+      ThreadPool.QueueUserWorkItem(_ =>
+      {
+        if (handle != null)
+        {
+          try { handle.AbortOffThread(); } catch { }
+        }
+        if (cts != null)
+        {
+          try { cts.Cancel(); } catch { }
+        }
+      });
+    }
+#else
+    private void DetachLocked(out CancellationTokenSource? cts)
+    {
+      _activePath = null;
+      cts = _cts;
+      _cts = null;
+    }
+
+    private static void DispatchTeardownOffUiThread(CancellationTokenSource? cts)
+    {
+      if (cts == null)
+        return;
+
+      ThreadPool.QueueUserWorkItem(_ =>
       {
         try { cts.Cancel(); } catch { }
-      }
-#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
-      Keepass2android.Javafilestorage.SshExecCancelToken? connectCancel = _activeConnectCancel;
-      _activeConnectCancel = null;
-      if (connectCancel != null)
-      {
-        try { connectCancel.Cancel(); } catch { }
-      }
-      Keepass2android.Javafilestorage.SshExecSession? session = _activeSession;
-      _activeSession = null;
-      if (session != null)
-      {
-        try { session.Close(); } catch { }
-      }
-#endif
+      });
     }
+#endif
 
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
     private async Task RunPushLoopAsync(
@@ -186,28 +328,35 @@ namespace keepass2android.modern
           if (sftpStorage == null)
             break;
 
-          Keepass2android.Javafilestorage.SshExecCancelToken? connectCancel = null;
+          PushAttemptHandle? handle = null;
           Keepass2android.Javafilestorage.SshExecSession? session = null;
           try
           {
-            connectCancel = new Keepass2android.Javafilestorage.SshExecCancelToken();
-            if (!TrySetActiveConnectCancelIfCurrent(loopCts, connectCancel))
+            var connectCancel = new Keepass2android.Javafilestorage.SshExecCancelToken();
+            handle = new PushAttemptHandle(connectCancel);
+            if (!TrySetActiveHandleIfCurrent(loopCts, handle))
               break;
 
             session = sftpStorage.OpenSyncExecSession(ioc, allowInteractivePrompt: false, connectCancel);
-            ClearActiveConnectCancelIfMatches(connectCancel);
-            SetActiveSessionIfCurrent(loopCts, session);
+            if (!handle.TryAttachSession(session))
+              break;
 
             if (ct.IsCancellationRequested || !IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
             {
-              session.Close();
+              handle.AbortOffThread();
               break;
             }
 
+            using System.IO.Stream? inputStream = session.InputStream;
+            using System.IO.Stream? outputStream = session.OutputStream;
+            if (inputStream == null || outputStream == null)
+              throw new System.IO.IOException("Failed to open SSH exec sync streams.");
+
+            PushAttemptHandle attemptHandle = handle;
             using var client = new KpwmSyncClient(
-                session.InputStream!,
-                session.OutputStream!,
-                onAbortClose: () => session.Close(),
+                inputStream,
+                outputStream,
+                onAbortClose: () => attemptHandle.AbortOffThread(),
                 leaveOpen: true);
 
             await client.SubscribeAsync(
@@ -273,14 +422,12 @@ namespace keepass2android.modern
           }
           finally
           {
-            ClearActiveConnectCancelIfMatches(connectCancel);
-            if (connectCancel != null)
+            ClearActiveHandleIfMatches(handle);
+            if (handle != null)
             {
-              try { connectCancel.Cancel(); } catch { }
-              try { connectCancel.Dispose(); } catch { }
+              handle.CloseAndDispose();
             }
-            ClearActiveSessionIfMatches(session);
-            if (session != null)
+            else if (session != null)
             {
               try { session.Close(); } catch { }
               try { session.Dispose(); } catch { }
@@ -397,64 +544,29 @@ namespace keepass2android.modern
           && isNetworkAllowed();
     }
 
-    private bool TrySetActiveConnectCancelIfCurrent(
+    private bool TrySetActiveHandleIfCurrent(
         CancellationTokenSource loopCts,
-        Keepass2android.Javafilestorage.SshExecCancelToken connectCancel)
+        PushAttemptHandle handle)
     {
       lock (_gate)
       {
         if (_disposed || !ReferenceEquals(_cts, loopCts) || loopCts.IsCancellationRequested)
           return false;
 
-        _activeConnectCancel = connectCancel;
+        _activeHandle = handle;
         return true;
       }
     }
 
-    private void ClearActiveConnectCancelIfMatches(Keepass2android.Javafilestorage.SshExecCancelToken? connectCancel)
+    private void ClearActiveHandleIfMatches(PushAttemptHandle? handle)
     {
-      if (connectCancel == null)
+      if (handle == null)
         return;
 
       lock (_gate)
       {
-        if (ReferenceEquals(_activeConnectCancel, connectCancel))
-          _activeConnectCancel = null;
-      }
-    }
-
-    private void SetActiveSessionIfCurrent(
-        CancellationTokenSource loopCts,
-        Keepass2android.Javafilestorage.SshExecSession session)
-    {
-      bool shouldCloseImmediately = false;
-      lock (_gate)
-      {
-        if (_disposed || !ReferenceEquals(_cts, loopCts) || loopCts.IsCancellationRequested)
-        {
-          shouldCloseImmediately = true;
-        }
-        else
-        {
-          _activeSession = session;
-        }
-      }
-
-      if (shouldCloseImmediately)
-      {
-        try { session.Close(); } catch { }
-      }
-    }
-
-    private void ClearActiveSessionIfMatches(Keepass2android.Javafilestorage.SshExecSession? session)
-    {
-      if (session == null)
-        return;
-
-      lock (_gate)
-      {
-        if (ReferenceEquals(_activeSession, session))
-          _activeSession = null;
+        if (ReferenceEquals(_activeHandle, handle))
+          _activeHandle = null;
       }
     }
 

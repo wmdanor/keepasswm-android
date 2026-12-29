@@ -77,6 +77,15 @@ namespace keepass2android.modern.Core
             return true;
           }
         }
+        else if (string.Equals(typeName, "KpwmSyncProtocolException", StringComparison.Ordinal))
+        {
+          string? slug = cur.GetType().GetProperty("ProtocolErrorSlug")?.GetValue(cur) as string;
+          if (string.Equals(slug, "unsupported_version", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(slug, "invalid_vault_name", StringComparison.OrdinalIgnoreCase))
+          {
+            return true;
+          }
+        }
 
         string m = cur.Message ?? string.Empty;
         if (m.Contains("UnknownHostKey", StringComparison.OrdinalIgnoreCase)

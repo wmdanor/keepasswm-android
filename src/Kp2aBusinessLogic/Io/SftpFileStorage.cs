@@ -359,7 +359,8 @@ namespace keepass2android.Io
 
       Task<T> opTask = Task.Run(async () =>
       {
-        using System.Threading.CancellationTokenRegistration cancelReg = cts.Token.Register(() =>
+        Keepass2android.Javafilestorage.SshExecSession? session = null;
+        System.Threading.CancellationTokenRegistration cancelReg = cts.Token.Register(() =>
         {
           try { connectCancel.Cancel(); } catch { }
           try { System.Threading.Volatile.Read(ref activeSession)?.Close(); } catch { }
@@ -369,9 +370,9 @@ namespace keepass2android.Io
         {
           cts.Token.ThrowIfCancellationRequested();
 
-          using var session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt, connectCancel);
-          if (session == null || session.InputStream == null || session.OutputStream == null)
-            throw new IOException("Failed to open SSH exec sync streams.");
+          session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt, connectCancel);
+          if (session == null)
+            throw new IOException("Failed to open SSH exec sync session.");
 
           System.Threading.Volatile.Write(ref activeSession, session);
 
@@ -381,10 +382,16 @@ namespace keepass2android.Io
             cts.Token.ThrowIfCancellationRequested();
           }
 
+          using Stream? inputStream = session.InputStream;
+          using Stream? outputStream = session.OutputStream;
+          if (inputStream == null || outputStream == null)
+            throw new IOException("Failed to open SSH exec sync streams.");
+
+          Keepass2android.Javafilestorage.SshExecSession liveSession = session;
           using var client = new KpwmSyncClient(
-              session.InputStream,
-              session.OutputStream,
-              onAbortClose: () => session.Close(),
+              inputStream,
+              outputStream,
+              onAbortClose: () => liveSession.Close(),
               leaveOpen: true);
 
           return await action(client, vaultName, cts.Token).ConfigureAwait(false);
@@ -392,6 +399,13 @@ namespace keepass2android.Io
         finally
         {
           System.Threading.Volatile.Write(ref activeSession, null);
+          // Dispose registration first (blocks until any running callback finishes) before JNI Dispose.
+          try { cancelReg.Dispose(); } catch { }
+          if (session != null)
+          {
+            try { session.Close(); } catch { }
+            try { session.Dispose(); } catch { }
+          }
         }
       });
 

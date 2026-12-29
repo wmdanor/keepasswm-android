@@ -540,17 +540,17 @@ public class SftpStorage extends JavaFileStorageBase {
 		if (!TRANSPORT_KPWM_SYNC_V1.equals(cInfo.transport)) {
 			throw new IllegalArgumentException("Sync exec session requires transport=kpwm-sync-v1.");
 		}
-		if (cancelToken != null && cancelToken.isCanceled()) {
+		SshExecCancelToken effectiveCancel = cancelToken != null ? cancelToken : new SshExecCancelToken();
+		if (effectiveCancel.isCanceled()) {
 			throw new IOException("SSH connection canceled.");
 		}
 
-		Session session = openSshSession(cInfo, allowInteractivePrompt, true, cancelToken);
+		Session session = openSshSession(cInfo, allowInteractivePrompt, true, effectiveCancel);
 		ChannelExec channel = null;
+		java.util.concurrent.atomic.AtomicReference<Socket> connectedSocketRef = new java.util.concurrent.atomic.AtomicReference<>();
 		try {
 			channel = (ChannelExec) session.openChannel("exec");
-			if (cancelToken != null) {
-				cancelToken.registerChannel(channel);
-			}
+			effectiveCancel.registerChannel(channel);
 			channel.setCommand(TRANSPORT_KPWM_SYNC_V1);
 			channel.setPty(false);
 			channel.setErrStream(DISCARD_STREAM);
@@ -559,13 +559,18 @@ public class SftpStorage extends JavaFileStorageBase {
 
 			int timeoutMs = resolveConnectTimeoutMs(cInfo.connectTimeoutSec, true);
 			channel.connect(timeoutMs);
-			if (cancelToken != null && !cancelToken.tryFinishConnect()) {
+			if (!effectiveCancel.tryFinishConnect(connectedSocketRef)) {
 				throw new IOException("SSH connection canceled.");
 			}
-			return new SshExecSession(session, channel, in, out);
+			return new SshExecSession(session, channel, connectedSocketRef.get(), in, out);
 		} catch (Exception e) {
-			if (cancelToken != null) {
-				cancelToken.tryFinishConnect();
+			effectiveCancel.tryFinishConnect(connectedSocketRef);
+			Socket sock = connectedSocketRef.get();
+			if (sock != null) {
+				try {
+					sock.close();
+				} catch (Throwable ignored) {
+				}
 			}
 			if (channel != null) {
 				try {

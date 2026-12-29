@@ -54,9 +54,21 @@ namespace Kp2aModern.Tests
       Assert.True(SyncPushBackoffPolicy.IsTerminalPushError(new Exception("Auth fail for methods 'publickey'")));
       Assert.True(SyncPushBackoffPolicy.IsTerminalPushError(new Exception("Vault SSH key unavailable. Unlock the database.")));
       Assert.True(SyncPushBackoffPolicy.IsTerminalPushError(new Exception("Unsupported SFTP transport option.")));
+      Assert.True(SyncPushBackoffPolicy.IsTerminalPushError(new KpwmSyncProtocolException("unsupported_version", "Unsupported sync protocol version: 2.")));
+      Assert.True(SyncPushBackoffPolicy.IsTerminalPushError(new KpwmSyncProtocolException("invalid_vault_name", "Invalid vault name.")));
 
+      Assert.False(SyncPushBackoffPolicy.IsTerminalPushError(new KpwmSyncProtocolException("unexpected_message", "Transient desync.")));
       Assert.False(SyncPushBackoffPolicy.IsTerminalPushError(new IOException("Connection reset by peer")));
       Assert.False(SyncPushBackoffPolicy.IsTerminalPushError(new TimeoutException("Sync server heartbeat liveness watchdog expired.")));
+    }
+
+    private sealed class KpwmSyncProtocolException : Exception
+    {
+      public string? ProtocolErrorSlug { get; }
+      public KpwmSyncProtocolException(string? slug, string message) : base(message)
+      {
+        ProtocolErrorSlug = slug;
+      }
     }
 
     [Fact]

@@ -366,6 +366,18 @@ public class SftpUriCodecTest {
 		assertTrue(lateSocket.isClosed());
 
 		SshExecCancelToken cleanToken = new SshExecCancelToken();
-		assertTrue(cleanToken.tryFinishConnect());
+		java.net.Socket handoffSocket = new java.net.Socket();
+		cleanToken.registerSocket(handoffSocket);
+		java.util.concurrent.atomic.AtomicReference<java.net.Socket> socketOut =
+				new java.util.concurrent.atomic.AtomicReference<>();
+		assertTrue(cleanToken.tryFinishConnect(socketOut));
+		assertEquals(handoffSocket, socketOut.get());
+		assertFalse(handoffSocket.isClosed());
+
+		// SshExecSession.close() must close the captured TCP socket immediately.
+		SshExecSession execSession = new SshExecSession(null, null, handoffSocket, null, null);
+		execSession.close();
+		assertTrue(handoffSocket.isClosed());
+		assertFalse(execSession.isConnected());
 	}
 }

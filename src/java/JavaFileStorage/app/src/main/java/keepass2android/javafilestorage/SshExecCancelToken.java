@@ -20,6 +20,7 @@ package keepass2android.javafilestorage;
 import java.io.IOException;
 import java.net.Socket;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.Session;
@@ -100,11 +101,25 @@ public final class SshExecCancelToken {
 	 * Returns {@code false} if {@link #cancel()} already ran before handoff completed.
 	 */
 	boolean tryFinishConnect() {
+		return tryFinishConnect(null);
+	}
+
+	/**
+	 * Atomically detaches in-flight connect handles once {@code channel.connect()} succeeds,
+	 * passing ownership of the connected TCP {@link Socket} to {@code socketOut} so
+	 * {@link SshExecSession#close()} can close it immediately before JSch channel/session
+	 * teardown. Returns {@code false} if {@link #cancel()} already ran.
+	 */
+	boolean tryFinishConnect(AtomicReference<Socket> socketOut) {
 		synchronized (_lock) {
+			boolean ok = !_canceled.get();
+			if (ok && socketOut != null) {
+				socketOut.set(_socket);
+			}
 			_socket = null;
 			_session = null;
 			_channel = null;
-			return !_canceled.get();
+			return ok;
 		}
 	}
 

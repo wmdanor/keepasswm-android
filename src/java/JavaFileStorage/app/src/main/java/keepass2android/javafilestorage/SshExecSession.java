@@ -20,6 +20,7 @@ package keepass2android.javafilestorage;
 import java.io.Closeable;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Socket;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.jcraft.jsch.ChannelExec;
@@ -28,19 +29,23 @@ import com.jcraft.jsch.Session;
 /**
  * Owns an authenticated JSch SSH {@link Session} and raw binary {@link ChannelExec}
  * stream pair for {@code kpwm-sync-v1} sync sessions. Thread-safe {@link #close()}
- * immediately disconnects both channel and session so any blocked reader aborts promptly.
+ * immediately closes the underlying TCP socket first and then disconnects channel and
+ * session so blocked readers/writers and JSch teardown abort promptly without stalling
+ * on {@code SSH_MSG_CHANNEL_CLOSE} or SSH rekeying.
  */
 @SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
 public final class SshExecSession implements Closeable {
 	private final Session _session;
 	private final ChannelExec _channel;
+	private final Socket _socket;
 	private final InputStream _inputStream;
 	private final OutputStream _outputStream;
 	private final AtomicBoolean _closed = new AtomicBoolean(false);
 
-	SshExecSession(Session session, ChannelExec channel, InputStream inputStream, OutputStream outputStream) {
+	SshExecSession(Session session, ChannelExec channel, Socket socket, InputStream inputStream, OutputStream outputStream) {
 		_session = session;
 		_channel = channel;
+		_socket = socket;
 		_inputStream = inputStream;
 		_outputStream = outputStream;
 	}
@@ -54,7 +59,7 @@ public final class SshExecSession implements Closeable {
 	}
 
 	public boolean isConnected() {
-		return !_closed.get() && _channel.isConnected() && _session.isConnected();
+		return !_closed.get() && _channel != null && _channel.isConnected() && _session != null && _session.isConnected();
 	}
 
 	@Override
@@ -62,21 +67,37 @@ public final class SshExecSession implements Closeable {
 		if (!_closed.compareAndSet(false, true)) {
 			return;
 		}
-		try {
-			_channel.disconnect();
-		} catch (Throwable ignored) {
+		// Close the underlying TCP socket first so JSch's Channel.disconnect()/Session.disconnect()
+		// cannot stall attempting to write SSH_MSG_CHANNEL_CLOSE during rekey or a blackholed link.
+		if (_socket != null) {
+			try {
+				_socket.close();
+			} catch (Throwable ignored) {
+			}
 		}
-		try {
-			_session.disconnect();
-		} catch (Throwable ignored) {
+		if (_channel != null) {
+			try {
+				_channel.disconnect();
+			} catch (Throwable ignored) {
+			}
 		}
-		try {
-			_outputStream.close();
-		} catch (Throwable ignored) {
+		if (_session != null) {
+			try {
+				_session.disconnect();
+			} catch (Throwable ignored) {
+			}
 		}
-		try {
-			_inputStream.close();
-		} catch (Throwable ignored) {
+		if (_outputStream != null) {
+			try {
+				_outputStream.close();
+			} catch (Throwable ignored) {
+			}
+		}
+		if (_inputStream != null) {
+			try {
+				_inputStream.close();
+			} catch (Throwable ignored) {
+			}
 		}
 	}
 }
