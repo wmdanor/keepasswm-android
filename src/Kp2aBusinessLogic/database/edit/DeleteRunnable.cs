@@ -208,6 +208,7 @@ namespace keepass2android
         {
           EnsureRecycleBinExists(ref pgRecycleBin, ref bUpdateGroupList);
 
+          pe.PreviousParentGroup = pgParent.Uuid;
           pgRecycleBin.AddEntry(pe, true, true);
           pe.LocationChanged = dtNow;
           pe.Touch(false);
@@ -432,6 +433,7 @@ namespace keepass2android
         bool groupListUpdateRequired = false;
         EnsureRecycleBinExists(ref pgRecycleBin, ref groupListUpdateRequired);
 
+        pg.PreviousParentGroup = pgParent.Uuid;
         pgRecycleBin.AddGroup(pg, true, true);
         pg.LocationChanged = dtNow;
         pg.Touch(false);

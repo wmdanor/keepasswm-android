@@ -717,6 +717,117 @@ namespace keepass2android
       Elements.Clear();
       PopulateGlobals(Root);
     }
+
+    /// <summary>
+    /// Captures a lightweight, strictly non-secret snapshot (entry titles, group names, UUIDs,
+    /// UTC-second timestamps, and Recycle Bin membership) for computing the in-memory last-sync
+    /// change summary. Never reads passwords, usernames, notes, URLs, or protected title fields.
+    /// </summary>
+    public SyncDiffSnapshot CaptureSyncDiffSnapshot()
+    {
+      var rwLock = _app?.DatabasesBackgroundModificationLock;
+      bool acquired = false;
+      if (rwLock != null && !rwLock.IsReadLockHeld && !rwLock.IsWriteLockHeld)
+      {
+        rwLock.EnterReadLock();
+        acquired = true;
+      }
+      try
+      {
+        return CaptureSyncDiffSnapshot(KpDatabase);
+      }
+      finally
+      {
+        if (acquired)
+          rwLock!.ExitReadLock();
+      }
+    }
+
+    /// <summary>
+    /// Opens another version of this database from <paramref name="otherVersion"/> and captures
+    /// its lightweight non-secret snapshot for sync change diffing.
+    /// </summary>
+    public SyncDiffSnapshot CaptureSyncDiffSnapshotFromStream(Stream otherVersion, bool ownKeyWinsTie = false)
+    {
+      if (otherVersion == null)
+        return SyncDiffSnapshot.Empty;
+
+      PwDatabase other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+      return CaptureSyncDiffSnapshot(other);
+    }
+
+    public static SyncDiffSnapshot CaptureSyncDiffSnapshot(PwDatabase? pwDb)
+    {
+      if (pwDb?.RootGroup == null)
+        return SyncDiffSnapshot.Empty;
+
+      var items = new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase);
+      PwUuid? recycleBinUuid = pwDb.RecycleBinEnabled && pwDb.RecycleBinUuid != null && !pwDb.RecycleBinUuid.Equals(PwUuid.Zero)
+          ? pwDb.RecycleBinUuid
+          : null;
+
+      CollectDiffItems(pwDb.RootGroup, isRoot: true, insideRecycleBin: false, recycleBinUuid, items);
+      return new SyncDiffSnapshot(items);
+    }
+
+    private static void CollectDiffItems(
+        PwGroup group,
+        bool isRoot,
+        bool insideRecycleBin,
+        PwUuid? recycleBinUuid,
+        Dictionary<string, SyncDiffItemSnapshot> items)
+    {
+      if (group == null)
+        return;
+
+      bool isRecycleBinGroup = recycleBinUuid != null && group.Uuid.Equals(recycleBinUuid);
+      bool childrenRecycled = insideRecycleBin || isRecycleBinGroup;
+
+      if (!isRoot && !isRecycleBinGroup)
+      {
+        string uuidHex = group.Uuid.ToHexString();
+        string parentHex = group.ParentGroup?.Uuid.ToHexString() ?? string.Empty;
+        items[uuidHex] = new SyncDiffItemSnapshot(
+            uuidHex,
+            isGroup: true,
+            safeTitle: group.Name,
+            lastModUtcSeconds: ToUtcSeconds(group.LastModificationTime),
+            locationChangedUtcSeconds: ToUtcSeconds(group.LocationChanged),
+            isRecycled: insideRecycleBin,
+            parentUuidHex: parentHex);
+      }
+
+      foreach (PwEntry entry in group.Entries)
+      {
+        if (entry == null)
+          continue;
+
+        string uuidHex = entry.Uuid.ToHexString();
+        string parentHex = entry.ParentGroup?.Uuid.ToHexString() ?? group.Uuid.ToHexString();
+        KeePassLib.Security.ProtectedString? titleField = entry.Strings.Get(PwDefs.TitleField);
+        string? safeTitle = (titleField != null && !titleField.IsProtected)
+            ? titleField.ReadString()
+            : null;
+        items[uuidHex] = new SyncDiffItemSnapshot(
+            uuidHex,
+            isGroup: false,
+            safeTitle: safeTitle,
+            lastModUtcSeconds: ToUtcSeconds(entry.LastModificationTime),
+            locationChangedUtcSeconds: ToUtcSeconds(entry.LocationChanged),
+            isRecycled: childrenRecycled,
+            parentUuidHex: parentHex);
+      }
+
+      foreach (PwGroup child in group.Groups)
+      {
+        CollectDiffItems(child, isRoot: false, insideRecycleBin: childrenRecycled, recycleBinUuid, items);
+      }
+    }
+
+    private static long ToUtcSeconds(DateTime time)
+    {
+      return TimeUtil.ToUtc(time, true).Ticks / TimeSpan.TicksPerSecond;
+    }
   }
 
   [Serializable]

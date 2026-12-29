@@ -38,6 +38,7 @@ class UiNode:
     scrollable: bool
     enabled: bool
     password: bool
+    selected: bool = False
 
     @property
     def short_id(self) -> str:
@@ -98,6 +99,7 @@ def parse_hierarchy(xml_text: str) -> list[UiNode]:
                 scrollable=attrib.get("scrollable") == "true",
                 enabled=attrib.get("enabled", "true") == "true",
                 password=attrib.get("password") == "true",
+                selected=attrib.get("selected") == "true",
             )
         )
     return nodes

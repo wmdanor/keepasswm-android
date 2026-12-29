@@ -634,7 +634,7 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
         strength = self.device.wait_for(short_id="modern_gen_strength", timeout=8.0)
         self.assertTrue(strength.text.strip(), "Generator strength pill should not be empty")
 
-        # Switch generator to Passphrase mode
+        # Switch generator to Passphrase mode (issue #35: must highlight Passphrase and preserve 6 words)
         self.device.tap(
             short_id="btn_gen_mode_passphrase",
             timeout=8.0,
@@ -647,6 +647,21 @@ class KeePassWmAndroidE2ETests(unittest.TestCase):
             preview_random.text,
             "Switching to Passphrase mode should regenerate the preview",
         )
+        length_label = self.device.wait_for(short_id="modern_gen_length_label", timeout=8.0)
+        self.assertEqual(
+            length_label.text.strip(),
+            "6 words",
+            f"Passphrase default should stay 6 words (issue #35), got {length_label.text!r}",
+        )
+        self.assertEqual(
+            len(preview_passphrase.text.strip().split("-")),
+            6,
+            f"Expected 6-word passphrase preview, got {preview_passphrase.text!r}",
+        )
+        btn_passphrase = self.device.wait_for(short_id="btn_gen_mode_passphrase", timeout=8.0)
+        btn_random = self.device.wait_for(short_id="btn_gen_mode_random", timeout=8.0)
+        self.assertTrue(btn_passphrase.selected, "Passphrase button should be highlighted/selected")
+        self.assertFalse(btn_random.selected, "Random button should not stay highlighted in Passphrase mode")
 
         self.device.capture_screenshot("03_tools_light")
 

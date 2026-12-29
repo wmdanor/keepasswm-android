@@ -1,0 +1,292 @@
+using System.Collections.Generic;
+using keepass2android;
+using keepass2android.modern.Core;
+using Xunit;
+
+namespace Kp2aModern.Tests
+{
+  public sealed class AutoSyncTriggerPolicyTests
+  {
+    [Fact]
+    public void LockedOrDialogOrInFlightOperations_NeverTriggerAutoSync()
+    {
+      var locked = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = false,
+        IsCachedRemoteStorage = true,
+        HasLocalChanges = true,
+        HasFailedSave = true
+      });
+      Assert.Equal(AutoSyncAction.None, locked.Action);
+      Assert.False(locked.ShouldDeferUntilNetworkReturns);
+
+      var dialogOpen = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsEditingOrDialogOpen = true,
+        IsCachedRemoteStorage = true,
+        HasLocalChanges = true
+      });
+      Assert.Equal(AutoSyncAction.None, dialogOpen.Action);
+
+      var saving = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsSaving = true,
+        IsCachedRemoteStorage = true,
+        HasLocalChanges = true
+      });
+      Assert.Equal(AutoSyncAction.None, saving.Action);
+
+      var syncing = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsSyncing = true,
+        IsCachedRemoteStorage = true,
+        HasLocalChanges = true
+      });
+      Assert.Equal(AutoSyncAction.None, syncing.Action);
+    }
+
+    [Fact]
+    public void FailedSave_RetriesImmediatelyEvenWhenOfflineOrNonCached()
+    {
+      var decision = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        HasFailedSave = true,
+        IsCachedRemoteStorage = false,
+        IsOfflineMode = true,
+        HasNetworkConnectivity = false
+      });
+
+      Assert.Equal(AutoSyncAction.RetryFailedSave, decision.Action);
+      Assert.False(decision.ShouldDeferUntilNetworkReturns);
+    }
+
+    [Fact]
+    public void Resume_PendingLocalChangesBypassCooldownForEditLockUnlockRecovery()
+    {
+      // User edited, locked, and unlocked 2 seconds after a previous sync attempt.
+      var decision = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        HasLocalChanges = true,
+        LastSyncAttemptElapsedMs = 10_000,
+        NowElapsedMs = 12_000
+      });
+
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, decision.Action);
+
+      // Same for unmerged copies and SynchronizationPending.
+      var unmerged = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        HasUnmergedCopies = true,
+        LastSyncAttemptElapsedMs = 10_000,
+        NowElapsedMs = 11_000
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, unmerged.Action);
+
+      var pending = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = false,
+        HasPendingSync = true,
+        LastSyncAttemptElapsedMs = 10_000,
+        NowElapsedMs = 10_500
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, pending.Action);
+    }
+
+    [Fact]
+    public void Resume_WithoutPendingChanges_Respects15SecondCooldown()
+    {
+      // First resume since unlock (no prior attempt recorded) triggers immediately.
+      var first = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        LastSyncAttemptElapsedMs = null,
+        NowElapsedMs = 5_000
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, first.Action);
+
+      // Quick app switch 5 seconds later skips.
+      var tooSoon = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        LastSyncAttemptElapsedMs = 5_000,
+        NowElapsedMs = 10_000
+      });
+      Assert.Equal(AutoSyncAction.None, tooSoon.Action);
+
+      // Returning after 15 seconds triggers sync.
+      var afterCooldown = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        LastSyncAttemptElapsedMs = 5_000,
+        NowElapsedMs = 20_000
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, afterCooldown.Action);
+    }
+
+    [Fact]
+    public void OfflineModeAndWifiOnlyAndNoNetwork_RespectPolicyAndDeferCleanly()
+    {
+      var offlineMode = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        IsOfflineMode = true,
+        HasLocalChanges = true
+      });
+      Assert.Equal(AutoSyncAction.None, offlineMode.Action);
+      Assert.False(offlineMode.ShouldDeferUntilNetworkReturns);
+
+      var noNetwork = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        HasNetworkConnectivity = false
+      });
+      Assert.Equal(AutoSyncAction.None, noNetwork.Action);
+      Assert.True(noNetwork.ShouldDeferUntilNetworkReturns);
+
+      var wifiOnlyBlocked = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        HasNetworkConnectivity = true,
+        WifiOnlyEnabled = true,
+        IsAllowedNetwork = false
+      });
+      Assert.Equal(AutoSyncAction.None, wifiOnlyBlocked.Action);
+      Assert.True(wifiOnlyBlocked.ShouldDeferUntilNetworkReturns);
+    }
+
+    [Fact]
+    public void NetworkRestored_RunsDeferredOrFailedSyncWithAntiFlapDebounce_AndIgnoresSpuriousCallback()
+    {
+      // Spurious initial OnAvailable when nothing is deferred, pending, or failed -> do nothing.
+      var spurious = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.NetworkRestored,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        HasDeferredOfflineSync = false,
+        LastSyncFailedDueToNetwork = false,
+        HasLocalChanges = false,
+        LastSyncAttemptElapsedMs = 1_000,
+        NowElapsedMs = 60_000
+      });
+      Assert.Equal(AutoSyncAction.None, spurious.Action);
+      Assert.False(spurious.ShouldDeferUntilNetworkReturns);
+
+      // Deferred sync while offline -> network returns within 3s anti-flap window -> stays deferred.
+      var flapping = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.NetworkRestored,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        HasDeferredOfflineSync = true,
+        LastSyncAttemptElapsedMs = 10_000,
+        NowElapsedMs = 11_500
+      });
+      Assert.Equal(AutoSyncAction.None, flapping.Action);
+      Assert.True(flapping.ShouldDeferUntilNetworkReturns);
+
+      // After 3s debounce -> runs background sync.
+      var recovered = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.NetworkRestored,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        HasDeferredOfflineSync = true,
+        LastSyncAttemptElapsedMs = 10_000,
+        NowElapsedMs = 13_000
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, recovered.Action);
+      Assert.False(recovered.ShouldDeferUntilNetworkReturns);
+
+      // Also recovers when previous sync failed due to network error.
+      var retryAfterNetworkError = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.NetworkRestored,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        LastSyncFailedDueToNetwork = true,
+        LastSyncAttemptElapsedMs = 10_000,
+        NowElapsedMs = 15_000
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, retryAfterNetworkError.Action);
+    }
+
+    [Fact]
+    public void SyncAfterQuickUnlock_DefaultsToTrueAndRespectsExplicitOverride()
+    {
+      Assert.True(SyncPreferencesPolicy.DefaultSyncAfterQuickUnlock);
+      Assert.True(SyncPreferencesPolicy.ResolveSyncAfterQuickUnlock(null));
+      Assert.False(SyncPreferencesPolicy.ResolveSyncAfterQuickUnlock(false));
+      Assert.True(SyncPreferencesPolicy.ResolveSyncAfterQuickUnlock(true));
+
+      var prefs = new Dictionary<string, bool>();
+      Assert.True(SyncPreferencesPolicy.ReadSyncAfterQuickUnlock(
+          (k, d) => prefs.TryGetValue(k, out bool v) ? v : d,
+          "SyncAfterQuickUnlock_key"));
+
+      prefs["SyncAfterQuickUnlock_key"] = false;
+      Assert.False(SyncPreferencesPolicy.ReadSyncAfterQuickUnlock(
+          (k, d) => prefs.TryGetValue(k, out bool v) ? v : d,
+          "SyncAfterQuickUnlock_key"));
+
+      // QuickUnlock triggers sync by default, and still recovers pending local changes even if pref is false.
+      var defaultQuickUnlock = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.QuickUnlock,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        SyncAfterQuickUnlockEnabled = true
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, defaultQuickUnlock.Action);
+
+      var disabledNoLocal = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.QuickUnlock,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        SyncAfterQuickUnlockEnabled = false,
+        HasLocalChanges = false
+      });
+      Assert.Equal(AutoSyncAction.None, disabledNoLocal.Action);
+
+      var disabledWithLocal = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.QuickUnlock,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        SyncAfterQuickUnlockEnabled = false,
+        HasLocalChanges = true
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, disabledWithLocal.Action);
+    }
+  }
+}

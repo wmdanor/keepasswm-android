@@ -17,8 +17,10 @@
 
 using System;
 using System.Collections.Generic;
+using Android.OS;
 using KeePassLib.Serialization;
 using keepass2android.Io;
+using keepass2android.modern.Core;
 
 namespace keepass2android.modern
 {
@@ -34,8 +36,15 @@ namespace keepass2android.modern
   public sealed class ModernSyncSnapshot
   {
     public ModernSyncState State { get; init; }
+    public DetailedSyncStatus DetailedStatus { get; init; }
+    public string DetailedStatusTitle { get; init; } = string.Empty;
+    public bool LocalChanged { get; init; }
+    public bool ServerChanged { get; init; }
+    public SyncErrorKind ErrorKind { get; init; }
     public string? LastMessage { get; init; }
     public DateTime? LastUpdatedLocal { get; init; }
+    public DateTime? LastSyncedLocal { get; init; }
+    public SyncChangeSummary? LastChangeSummary { get; init; }
     public bool HasLocalChanges { get; init; }
     public bool IsSaving { get; init; }
     public bool SaveFailed { get; init; }
@@ -44,17 +53,23 @@ namespace keepass2android.modern
   }
 
   /// <summary>
-  /// Thread-safe tracker for vault sync status in Modern UI so sync progress, out-of-sync state,
-  /// and expected offline/LAN errors are surfaced subtly in the top-bar sync icon instead of
-  /// blocking bottom snackbars.
+  /// Thread-safe tracker for vault sync status in Modern UI so sync progress, detailed 4-state
+  /// hash-based out-of-sync status, reachability/auth errors, and in-memory last-sync change
+  /// summaries are surfaced cleanly without blocking bottom snackbars or leaking secrets on lock.
   /// </summary>
   public static class ModernSyncStatusTracker
   {
     private sealed class Entry
     {
-      public ModernSyncState State;
+      public bool IsSyncing;
+      public string? ObservedServerHash;
+      public bool ObservedServerChanged;
+      public SyncErrorKind ErrorKind;
       public string? LastMessage;
       public DateTime? LastUpdatedLocal;
+      public DateTime? LastSyncedLocal;
+      public long? LastSyncAttemptElapsedMs;
+      public SyncChangeSummary? LastChangeSummary;
     }
 
     private static readonly object SyncLock = new object();
@@ -69,33 +84,131 @@ namespace keepass2android.modern
       NotifyChanged();
     }
 
+    /// <summary>
+    /// Clears sensitive in-memory sync metadata (entry titles in the last-sync change summary,
+    /// sanitized messages, and observed server hashes) on vault lock or database close.
+    /// </summary>
+    public static void ScrubSensitiveState(IOConnectionInfo? ioc = null)
+    {
+      string? targetKey = GetKey(ioc);
+      lock (SyncLock)
+      {
+        if (!string.IsNullOrEmpty(targetKey))
+        {
+          if (Entries.TryGetValue(targetKey!, out var entry))
+          {
+            entry.LastChangeSummary = null;
+            entry.ObservedServerHash = null;
+            entry.ObservedServerChanged = false;
+            entry.LastMessage = null;
+          }
+        }
+        else
+        {
+          foreach (var entry in Entries.Values)
+          {
+            entry.LastChangeSummary = null;
+            entry.ObservedServerHash = null;
+            entry.ObservedServerChanged = false;
+            entry.LastMessage = null;
+          }
+        }
+      }
+    }
+
+    public static long? GetLastSyncAttemptElapsedMs(Database? db)
+    {
+      string? key = GetKey(db?.Ioc);
+      if (string.IsNullOrEmpty(key))
+        return null;
+
+      lock (SyncLock)
+      {
+        return Entries.TryGetValue(key!, out var entry) ? entry.LastSyncAttemptElapsedMs : null;
+      }
+    }
+
     public static void ReportSyncStarted(Database? db)
     {
       if (db == null)
         return;
-      Update(GetKey(db.Ioc), ModernSyncState.Syncing, null);
+
+      string? key = GetKey(db.Ioc);
+      if (string.IsNullOrEmpty(key))
+        return;
+
+      long nowElapsed = SystemClock.ElapsedRealtime();
+      lock (SyncLock)
+      {
+        Entry entry = GetOrCreateEntryLocked(key!);
+        entry.IsSyncing = true;
+        entry.LastSyncAttemptElapsedMs = nowElapsed;
+      }
+
+      NotifyChanged();
     }
 
-    public static void ReportSyncFinished(Database? db, bool success, string? message)
+    public static void ReportSyncFinished(
+        Database? db,
+        bool success,
+        string? message,
+        Exception? exception = null,
+        string? observedRemoteHash = null,
+        bool remoteFileMissing = false,
+        SyncChangeSummary? changeSummary = null)
     {
       if (db == null)
         return;
 
-      ModernSyncState state;
+      string? key = GetKey(db.Ioc);
+      if (string.IsNullOrEmpty(key))
+        return;
+
+      string sanitizedMessage = SyncStatusEvaluator.SanitizeStatusMessage(message);
+      SyncErrorKind errorKind = SyncErrorKind.None;
       if (!success)
       {
-        state = ModernSyncState.Error;
-      }
-      else if (HasLocalChanges(db) || db.SynchronizationPending)
-      {
-        state = ModernSyncState.OutOfSync;
-      }
-      else
-      {
-        state = ModernSyncState.Synced;
+        errorKind = remoteFileMissing
+            ? SyncErrorKind.ServerFileMissing
+            : SyncStatusEvaluator.ClassifyError(exception, message);
+        if (errorKind == SyncErrorKind.None)
+          errorKind = SyncErrorKind.Other;
       }
 
-      Update(GetKey(db.Ioc), state, string.IsNullOrWhiteSpace(message) ? null : message.Trim());
+      DateTime nowLocal = DateTime.Now;
+      long nowElapsed = SystemClock.ElapsedRealtime();
+
+      lock (SyncLock)
+      {
+        Entry entry = GetOrCreateEntryLocked(key!);
+        entry.IsSyncing = false;
+        entry.LastUpdatedLocal = nowLocal;
+        entry.LastSyncAttemptElapsedMs = nowElapsed;
+
+        if (!string.IsNullOrWhiteSpace(observedRemoteHash))
+        {
+          entry.ObservedServerHash = observedRemoteHash.Trim();
+        }
+
+        if (success)
+        {
+          entry.ErrorKind = SyncErrorKind.None;
+          entry.ObservedServerChanged = false;
+          entry.LastSyncedLocal = nowLocal;
+          entry.LastMessage = string.IsNullOrEmpty(sanitizedMessage) ? null : sanitizedMessage;
+          if (changeSummary != null && changeSummary.HasChanges)
+          {
+            entry.LastChangeSummary = changeSummary;
+          }
+        }
+        else
+        {
+          entry.ErrorKind = errorKind;
+          entry.LastMessage = string.IsNullOrEmpty(sanitizedMessage) ? null : sanitizedMessage;
+        }
+      }
+
+      NotifyChanged();
     }
 
     public static void ReportSyncCanceled(Database? db)
@@ -103,33 +216,116 @@ namespace keepass2android.modern
       if (db == null)
         return;
 
-      ModernSyncState state = HasLocalChanges(db) || db.SynchronizationPending || App.Kp2a.OfflineMode
-          ? ModernSyncState.OutOfSync
-          : (db.LastSyncTime != DateTime.MaxValue ? ModernSyncState.Synced : ModernSyncState.Idle);
+      string? key = GetKey(db.Ioc);
+      if (string.IsNullOrEmpty(key))
+        return;
 
-      Update(GetKey(db.Ioc), state, null);
+      lock (SyncLock)
+      {
+        Entry entry = GetOrCreateEntryLocked(key!);
+        entry.IsSyncing = false;
+        entry.LastUpdatedLocal = DateTime.Now;
+      }
+
+      NotifyChanged();
     }
 
     public static void ReportPending(Database? db, string? message)
     {
       if (db == null)
         return;
-      Update(GetKey(db.Ioc), ModernSyncState.OutOfSync, message);
+
+      string? key = GetKey(db.Ioc);
+      if (string.IsNullOrEmpty(key))
+        return;
+
+      string sanitized = SyncStatusEvaluator.SanitizeStatusMessage(message);
+      lock (SyncLock)
+      {
+        Entry entry = GetOrCreateEntryLocked(key!);
+        entry.IsSyncing = false;
+        if (!string.IsNullOrEmpty(sanitized))
+          entry.LastMessage = sanitized;
+        entry.LastUpdatedLocal = DateTime.Now;
+      }
+
+      NotifyChanged();
     }
 
-    public static void ReportError(IOConnectionInfo? ioc, string? message)
+    public static void ReportError(IOConnectionInfo? ioc, string? message, Exception? exception = null)
     {
-      Update(GetKey(ioc), ModernSyncState.Error, string.IsNullOrWhiteSpace(message) ? null : message.Trim());
+      string? key = GetKey(ioc);
+      if (string.IsNullOrEmpty(key))
+        return;
+
+      SyncErrorKind errorKind = SyncStatusEvaluator.ClassifyError(exception, message);
+      if (errorKind == SyncErrorKind.None)
+        errorKind = SyncErrorKind.Other;
+
+      string sanitized = SyncStatusEvaluator.SanitizeStatusMessage(message);
+      lock (SyncLock)
+      {
+        Entry entry = GetOrCreateEntryLocked(key!);
+        entry.IsSyncing = false;
+        entry.ErrorKind = errorKind;
+        entry.LastMessage = string.IsNullOrEmpty(sanitized) ? null : sanitized;
+        entry.LastUpdatedLocal = DateTime.Now;
+      }
+
+      NotifyChanged();
     }
 
-    public static void ReportSynced(IOConnectionInfo? ioc, string? message)
+    public static void ReportSynced(IOConnectionInfo? ioc, string? message, string? syncedBaseHash = null)
     {
-      Update(GetKey(ioc), ModernSyncState.Synced, string.IsNullOrWhiteSpace(message) ? null : message.Trim());
+      string? key = GetKey(ioc);
+      if (string.IsNullOrEmpty(key))
+        return;
+
+      string sanitized = SyncStatusEvaluator.SanitizeStatusMessage(message);
+      DateTime nowLocal = DateTime.Now;
+      long nowElapsed = SystemClock.ElapsedRealtime();
+      lock (SyncLock)
+      {
+        Entry entry = GetOrCreateEntryLocked(key!);
+        entry.IsSyncing = false;
+        entry.ErrorKind = SyncErrorKind.None;
+        entry.ObservedServerChanged = false;
+        if (!string.IsNullOrWhiteSpace(syncedBaseHash))
+          entry.ObservedServerHash = syncedBaseHash.Trim();
+        entry.LastMessage = string.IsNullOrEmpty(sanitized) ? null : sanitized;
+        entry.LastUpdatedLocal = nowLocal;
+        entry.LastSyncedLocal = nowLocal;
+        entry.LastSyncAttemptElapsedMs = nowElapsed;
+      }
+
+      NotifyChanged();
     }
 
-    public static void ReportOutOfSync(IOConnectionInfo? ioc, string? message)
+    public static void ReportOutOfSync(
+        IOConnectionInfo? ioc,
+        string? message,
+        string? observedServerHash = null,
+        bool observedServerChanged = false)
     {
-      Update(GetKey(ioc), ModernSyncState.OutOfSync, string.IsNullOrWhiteSpace(message) ? null : message.Trim());
+      string? key = GetKey(ioc);
+      if (string.IsNullOrEmpty(key))
+        return;
+
+      string sanitized = SyncStatusEvaluator.SanitizeStatusMessage(message);
+      lock (SyncLock)
+      {
+        Entry entry = GetOrCreateEntryLocked(key!);
+        entry.IsSyncing = false;
+        entry.ErrorKind = SyncErrorKind.None;
+        if (!string.IsNullOrWhiteSpace(observedServerHash))
+          entry.ObservedServerHash = observedServerHash.Trim();
+        if (observedServerChanged)
+          entry.ObservedServerChanged = true;
+        entry.LastMessage = string.IsNullOrEmpty(sanitized) ? null : sanitized;
+        entry.LastUpdatedLocal = DateTime.Now;
+      }
+
+      NotifyChanged();
     }
 
     public static bool IsSyncing(Database? db)
@@ -147,41 +343,47 @@ namespace keepass2android.modern
 
       lock (SyncLock)
       {
-        return Entries.TryGetValue(key!, out var entry) && entry.State == ModernSyncState.Syncing;
+        return Entries.TryGetValue(key!, out var entry) && entry.IsSyncing;
       }
     }
 
     public static ModernSyncSnapshot GetEffectiveSnapshot(Database? db)
     {
       if (db == null)
-        return new ModernSyncSnapshot { State = ModernSyncState.Idle };
+      {
+        return new ModernSyncSnapshot
+        {
+          State = ModernSyncState.Idle,
+          DetailedStatus = DetailedSyncStatus.NeverSynced,
+          DetailedStatusTitle = SyncStatusEvaluator.StatusTitle(DetailedSyncStatus.NeverSynced)
+        };
+      }
 
       var saveStatus = App.Kp2a.SaveCoordinator.GetStatus(db.Ioc);
-      if (saveStatus.HasFailedSave || saveStatus.ChangesLost)
+
+      string? localHash = null;
+      string? baseHash = null;
+      bool hasLocalChanges = false;
+      bool hasUnmergedCopies = false;
+      bool isCachedStorage = false;
+      try
       {
-        return new ModernSyncSnapshot
+        if (db.Ioc != null && App.Kp2a.GetFileStorage(db.Ioc) is CachingFileStorage cachingStorage)
         {
-          State = ModernSyncState.Error,
-          LastMessage = saveStatus.ErrorMessage,
-          LostChangesMessage = saveStatus.LostChangesError,
-          HasLocalChanges = saveStatus.HasFailedSave,
-          IsSaving = saveStatus.IsSaving,
-          SaveFailed = saveStatus.HasFailedSave,
-          SaveChangesLost = saveStatus.ChangesLost
-        };
+          isCachedStorage = true;
+          if (cachingStorage.TryGetVersionHashes(db.Ioc, out string? lh, out string? bh))
+          {
+            localHash = lh;
+            baseHash = bh;
+          }
+          hasLocalChanges = cachingStorage.HasLocalChanges(db.Ioc);
+          hasUnmergedCopies = cachingStorage.HasUnmergedCopies(db.Ioc);
+        }
+      }
+      catch
+      {
       }
 
-      if (saveStatus.IsSaving)
-      {
-        return new ModernSyncSnapshot
-        {
-          State = ModernSyncState.Syncing,
-          HasLocalChanges = true,
-          IsSaving = true
-        };
-      }
-
-      bool hasLocalChanges = HasLocalChanges(db);
       Entry? recorded = null;
       string? key = GetKey(db.Ioc);
       if (!string.IsNullOrEmpty(key))
@@ -192,138 +394,104 @@ namespace keepass2android.modern
           {
             recorded = new Entry
             {
-              State = existing.State,
+              IsSyncing = existing.IsSyncing,
+              ObservedServerHash = existing.ObservedServerHash,
+              ObservedServerChanged = existing.ObservedServerChanged,
+              ErrorKind = existing.ErrorKind,
               LastMessage = existing.LastMessage,
-              LastUpdatedLocal = existing.LastUpdatedLocal
+              LastUpdatedLocal = existing.LastUpdatedLocal,
+              LastSyncedLocal = existing.LastSyncedLocal,
+              LastSyncAttemptElapsedMs = existing.LastSyncAttemptElapsedMs,
+              LastChangeSummary = existing.LastChangeSummary
             };
           }
         }
       }
 
-      if (db.SynchronizationRunning)
-      {
-        return new ModernSyncSnapshot
-        {
-          State = ModernSyncState.Syncing,
-          LastMessage = recorded?.LastMessage,
-          LastUpdatedLocal = recorded?.LastUpdatedLocal,
-          HasLocalChanges = hasLocalChanges
-        };
-      }
+      bool isActivelySyncing = db.SynchronizationRunning
+          || (recorded?.IsSyncing == true && !isCachedStorage);
+      DateTime? lastSyncedLocal = recorded?.LastSyncedLocal
+          ?? (db.LastSyncTime != DateTime.MaxValue ? db.LastSyncTime : null);
+      bool hasSyncBaseline = lastSyncedLocal.HasValue || !string.IsNullOrWhiteSpace(baseHash);
 
-      if (recorded != null)
+      SyncStatusEvaluation evaluation = SyncStatusEvaluator.Evaluate(new SyncStatusInput
       {
-        if (recorded.State == ModernSyncState.Syncing)
-        {
-          // A CachingFileStorage sync sets SynchronizationRunning=true during Run(); if it's false now
-          // and still marked Syncing, treat non-cached CheckDatabaseForChanges as Syncing until Finish().
-          bool isCached = App.Kp2a.GetFileStorage(db.Ioc) is CachingFileStorage;
-          if (!isCached)
-          {
-            return new ModernSyncSnapshot
-            {
-              State = ModernSyncState.Syncing,
-              LastMessage = recorded.LastMessage,
-              LastUpdatedLocal = recorded.LastUpdatedLocal,
-              HasLocalChanges = hasLocalChanges
-            };
-          }
-        }
-        else if (recorded.State == ModernSyncState.Error)
-        {
-          return new ModernSyncSnapshot
-          {
-            State = ModernSyncState.Error,
-            LastMessage = recorded.LastMessage,
-            LastUpdatedLocal = recorded.LastUpdatedLocal,
-            HasLocalChanges = hasLocalChanges
-          };
-        }
-        else if (hasLocalChanges || db.SynchronizationPending || App.Kp2a.OfflineMode || recorded.State == ModernSyncState.OutOfSync)
-        {
-          return new ModernSyncSnapshot
-          {
-            State = ModernSyncState.OutOfSync,
-            LastMessage = recorded.LastMessage,
-            LastUpdatedLocal = recorded.LastUpdatedLocal,
-            HasLocalChanges = hasLocalChanges
-          };
-        }
-        else if (recorded.State == ModernSyncState.Synced)
-        {
-          return new ModernSyncSnapshot
-          {
-            State = ModernSyncState.Synced,
-            LastMessage = recorded.LastMessage,
-            LastUpdatedLocal = recorded.LastUpdatedLocal ?? (db.LastSyncTime != DateTime.MaxValue ? db.LastSyncTime : null),
-            HasLocalChanges = false
-          };
-        }
-      }
+        HasSyncBaseline = hasSyncBaseline,
+        BaseVersionHash = baseHash,
+        LocalVersionHash = localHash,
+        ObservedServerHash = recorded?.ObservedServerHash,
+        HasLocalChanges = hasLocalChanges,
+        HasPendingOrFailedUpload = db.SynchronizationPending,
+        HasUnmergedCopies = hasUnmergedCopies,
+        ObservedServerChanged = recorded?.ObservedServerChanged == true,
+        CanCheckServer = true,
+        IsSyncing = isActivelySyncing,
+        IsSaving = saveStatus.IsSaving,
+        SaveFailed = saveStatus.HasFailedSave,
+        SaveChangesLost = saveStatus.ChangesLost,
+        ErrorKind = recorded?.ErrorKind ?? SyncErrorKind.None
+      });
 
-      if (hasLocalChanges || db.SynchronizationPending || App.Kp2a.OfflineMode)
-      {
-        return new ModernSyncSnapshot
-        {
-          State = ModernSyncState.OutOfSync,
-          LastMessage = recorded?.LastMessage,
-          LastUpdatedLocal = recorded?.LastUpdatedLocal,
-          HasLocalChanges = hasLocalChanges
-        };
-      }
+      ModernSyncState indicatorState = MapIndicatorState(evaluation.Status);
+      string? effectiveMessage = saveStatus.HasFailedSave
+          ? SyncStatusEvaluator.SanitizeStatusMessage(saveStatus.ErrorMessage)
+          : (saveStatus.ChangesLost
+              ? SyncStatusEvaluator.SanitizeStatusMessage(saveStatus.LostChangesError)
+              : recorded?.LastMessage);
+      if (string.IsNullOrWhiteSpace(effectiveMessage))
+        effectiveMessage = null;
 
-      if (db.LastSyncTime != DateTime.MaxValue)
-      {
-        return new ModernSyncSnapshot
-        {
-          State = ModernSyncState.Synced,
-          LastMessage = recorded?.LastMessage,
-          LastUpdatedLocal = db.LastSyncTime,
-          HasLocalChanges = false
-        };
-      }
+      string? lostChangesMsg = string.IsNullOrWhiteSpace(saveStatus.LostChangesError)
+          ? null
+          : SyncStatusEvaluator.SanitizeStatusMessage(saveStatus.LostChangesError);
 
       return new ModernSyncSnapshot
       {
-        State = ModernSyncState.Idle,
-        HasLocalChanges = false
+        State = indicatorState,
+        DetailedStatus = evaluation.Status,
+        DetailedStatusTitle = evaluation.Title,
+        LocalChanged = evaluation.LocalChanged,
+        ServerChanged = evaluation.ServerChanged,
+        ErrorKind = recorded?.ErrorKind ?? SyncErrorKind.None,
+        LastMessage = effectiveMessage,
+        LastUpdatedLocal = recorded?.LastUpdatedLocal ?? lastSyncedLocal,
+        LastSyncedLocal = lastSyncedLocal,
+        LastChangeSummary = recorded?.LastChangeSummary,
+        HasLocalChanges = evaluation.LocalChanged,
+        IsSaving = saveStatus.IsSaving,
+        SaveFailed = saveStatus.HasFailedSave,
+        SaveChangesLost = saveStatus.ChangesLost,
+        LostChangesMessage = lostChangesMsg
       };
     }
 
-    private static bool HasLocalChanges(Database db)
+    private static ModernSyncState MapIndicatorState(DetailedSyncStatus status)
     {
-      try
+      return status switch
       {
-        if (db.Ioc != null && App.Kp2a.GetFileStorage(db.Ioc) is CachingFileStorage cachingStorage)
-          return cachingStorage.HasLocalChanges(db.Ioc);
-      }
-      catch
-      {
-      }
-      return false;
+        DetailedSyncStatus.Syncing => ModernSyncState.Syncing,
+        DetailedSyncStatus.Synced => ModernSyncState.Synced,
+        DetailedSyncStatus.LocalChanged
+            or DetailedSyncStatus.ServerChanged
+            or DetailedSyncStatus.BothChanged => ModernSyncState.OutOfSync,
+        DetailedSyncStatus.ServerUnreachable
+            or DetailedSyncStatus.ServerFileMissing
+            or DetailedSyncStatus.SignInRefused
+            or DetailedSyncStatus.SaveFailed
+            or DetailedSyncStatus.SaveChangesLost
+            or DetailedSyncStatus.Error => ModernSyncState.Error,
+        _ => ModernSyncState.Idle
+      };
     }
 
-    private static void Update(string? key, ModernSyncState state, string? message)
+    private static Entry GetOrCreateEntryLocked(string key)
     {
-      if (string.IsNullOrEmpty(key))
-        return;
-
-      lock (SyncLock)
+      if (!Entries.TryGetValue(key, out var entry))
       {
-        if (!Entries.TryGetValue(key!, out var entry))
-        {
-          entry = new Entry();
-          Entries[key!] = entry;
-        }
-        entry.State = state;
-        if (state != ModernSyncState.Syncing)
-        {
-          entry.LastMessage = message;
-          entry.LastUpdatedLocal = DateTime.Now;
-        }
+        entry = new Entry();
+        Entries[key] = entry;
       }
-
-      NotifyChanged();
+      return entry;
     }
 
     private static void NotifyChanged()

@@ -402,7 +402,7 @@ namespace KeePassLib.Serialization
       {
         if (pg == null) { Debug.Assert(false); return true; }
 
-        if (pg.Tags.Count != 0)
+        if (pg.Tags.Count != 0 || !pg.PreviousParentGroup.Equals(PwUuid.Zero))
           uMin = Math.Max(uMin, FileVersion32_4_1);
         if (pg.CustomData.Count != 0)
           uMin = Math.Max(uMin, FileVersion32_4);
@@ -414,7 +414,7 @@ namespace KeePassLib.Serialization
       {
         if (pe == null) { Debug.Assert(false); return true; }
 
-        if (!pe.QualityCheck)
+        if (!pe.QualityCheck || !pe.PreviousParentGroup.Equals(PwUuid.Zero))
           uMin = Math.Max(uMin, FileVersion32_4_1);
         if (pe.CustomData.Count != 0)
           uMin = Math.Max(uMin, FileVersion32_4);

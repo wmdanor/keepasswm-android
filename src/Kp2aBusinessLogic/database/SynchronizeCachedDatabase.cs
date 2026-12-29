@@ -59,6 +59,26 @@ namespace keepass2android
     // collision so concurrent Android + Desktop SFTP uploads break lockstep races cleanly.
     internal Func<int> RetryBackoffDelayMsProvider { get; set; } = DefaultRetryBackoffDelayMs;
 
+    /// <summary>
+    /// Latest SHA-256 hex hash observed on the remote server during this sync run (or synced base hash on success).
+    /// </summary>
+    public string ObservedRemoteHash { get; private set; }
+
+    /// <summary>
+    /// True if the remote server reported the file missing during this sync run.
+    /// </summary>
+    public bool RemoteFileMissing { get; private set; }
+
+    /// <summary>
+    /// Exception caught during this sync run (if it failed due to an exception).
+    /// </summary>
+    public Exception LastSyncException { get; private set; }
+
+    /// <summary>
+    /// Safe, non-secret in-memory summary of entries/groups changed during this sync (null if no changes or unavailable).
+    /// </summary>
+    public SyncChangeSummary LastChangeSummary { get; private set; }
+
     internal static int DefaultRetryBackoffDelayMs() =>
         RandomNumberGenerator.GetInt32(RetryBackoffMinMs, RetryBackoffMaxExclusiveMs);
 
@@ -95,9 +115,10 @@ namespace keepass2android
       }
       catch (Exception e)
       {
+        LastSyncException = e;
         EndSyncRunning();
         Kp2aLog.LogUnexpectedError(e);
-        Finish(false, ExceptionUtil.GetErrorMessage(e));
+        Finish(false, ExceptionUtil.GetErrorMessage(e), exception: e);
       }
       finally
       {
@@ -200,6 +221,8 @@ namespace keepass2android
 
     protected override void Finish(bool result, string message, bool importantMessage = false, Exception exception = null)
     {
+      if (exception != null)
+        LastSyncException = exception;
       ForgetThatKeyWasEntered();
       base.Finish(result, message, importantMessage, exception);
     }
@@ -262,6 +285,81 @@ namespace keepass2android
       }
     }
 
+    private static SyncDiffSnapshot TryCaptureSnapshot(Database db)
+    {
+      try
+      {
+        return db?.CaptureSyncDiffSnapshot();
+      }
+      catch
+      {
+        return null;
+      }
+    }
+
+    private static SyncDiffSnapshot TryCaptureSnapshotFromBytes(Database db, byte[] bytes)
+    {
+      if (db == null || bytes == null || bytes.Length == 0)
+        return null;
+
+      try
+      {
+        return db.CaptureSyncDiffSnapshotFromStream(new MemoryStream(bytes), ownKeyWinsTie: false);
+      }
+      catch
+      {
+        return null;
+      }
+    }
+
+    private static SyncChangeSummary TryComputeSingleDirectionSummary(
+        SyncDiffSnapshot before,
+        SyncDiffSnapshot after,
+        SyncChangeDirection direction)
+    {
+      if (before == null || after == null)
+        return null;
+      try
+      {
+        var summary = SyncDiffEngine.ComputeSingleDirection(before, after, direction, DateTimeOffset.UtcNow);
+        return summary.HasChanges ? summary : null;
+      }
+      catch
+      {
+        return null;
+      }
+    }
+
+    private static SyncChangeSummary TryComputeMergedSummary(
+        SyncDiffSnapshot beforeLocal,
+        SyncDiffSnapshot beforeRemote,
+        SyncDiffSnapshot afterMerged)
+    {
+      if (beforeLocal == null || beforeRemote == null || afterMerged == null)
+        return null;
+      try
+      {
+        var summary = SyncDiffEngine.ComputeMerged(beforeLocal, beforeRemote, afterMerged, DateTimeOffset.UtcNow);
+        return summary.HasChanges ? summary : null;
+      }
+      catch
+      {
+        return null;
+      }
+    }
+
+    private void UpdateObservedHashFromBase(CachingFileStorage cachingFileStorage, IOConnectionInfo ioc)
+    {
+      try
+      {
+        if (cachingFileStorage.TryGetVersionHashes(ioc, out _, out string syncedBase) && !string.IsNullOrEmpty(syncedBase))
+          ObservedRemoteHash = syncedBase;
+      }
+      catch
+      {
+      }
+    }
+
     private void Run(int retriesLeft)
     {
       try
@@ -296,10 +394,14 @@ namespace keepass2android
         try
         {
           remoteData = GetRemoteDataAndHash(cachingFileStorage, ioc, out hash);
+          RemoteFileMissing = false;
+          ObservedRemoteHash = hash;
           Kp2aLog.Log("Checking for file change. Current hash = " + hash);
         }
-        catch (FileNotFoundException)
+        catch (FileNotFoundException e)
         {
+          RemoteFileMissing = true;
+          LastSyncException = e;
           Kp2aLog.Log("Checking for file change: file not found");
           AskToRestoreRemoteFile(cachingFileStorage, ioc, retriesLeft);
           return;
@@ -313,10 +415,11 @@ namespace keepass2android
         if (baseVersionHash != hash)
         {
           //remote file is modified
+          byte[] remoteBytes = remoteData.ToArray();
           bool needsMerge;
           try
           {
-            needsMerge = _database.NeedsMergeWith(new MemoryStream(remoteData.ToArray()), cachingFileStorage.HasOwnVersion(ioc));
+            needsMerge = _database.NeedsMergeWith(new MemoryStream(remoteBytes), cachingFileStorage.HasOwnVersion(ioc));
           }
           catch (InvalidCompositeKeyException)
           {
@@ -331,6 +434,9 @@ namespace keepass2android
           if (cachingFileStorage.HasLocalChanges(ioc) || _app.HasPendingOrFailedSave(ioc) || needsMerge)
           {
             ThrowIfInterrupted();
+            SyncDiffSnapshot beforeLocalSnap = TryCaptureSnapshot(_database);
+            SyncDiffSnapshot beforeRemoteSnap = TryCaptureSnapshotFromBytes(_database, remoteBytes);
+
             //conflict! need to merge
             //This includes that another device replaced our last upload without having seen it.
             bool origFileChanged = false;
@@ -357,12 +463,16 @@ namespace keepass2android
                   else if (_saveDb.RemoteSaveException != null)
                   {
                     // Local cache persisted the merged DB cleanly, but uploading to remote failed.
+                    LastSyncException = _saveDb.RemoteSaveException;
                     _app.MarkExternalSaveSucceeded(_database);
                     EndSyncRunning();
                     Finish(false, ExceptionUtil.GetErrorMessage(_saveDb.RemoteSaveException), exception: _saveDb.RemoteSaveException);
                   }
                   else
                   {
+                    SyncDiffSnapshot afterMergedSnap = TryCaptureSnapshot(_database);
+                    LastChangeSummary = TryComputeMergedSummary(beforeLocalSnap, beforeRemoteSnap, afterMergedSnap);
+                    UpdateObservedHashFromBase(cachingFileStorage, ioc);
                     CompleteSyncSuccess();
                     _app.MarkExternalSaveSucceeded(_database);
                     Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
@@ -394,7 +504,7 @@ namespace keepass2android
           else
           {
             //only the remote file was modified -> reload database.
-            byte[] remoteBytes = remoteData.ToArray();
+            SyncDiffSnapshot beforeLocalSnap = TryCaptureSnapshot(_database);
             bool savedInTheMeantime = false;
             bool closedInTheMeantime = false;
             //Replace the cache and the open database together, but only if nothing was saved since we compared them
@@ -429,8 +539,11 @@ namespace keepass2android
                   reloaded.OtherVersion = _database.OtherVersion;
                   var shadowResult = _database.RunReadOnlyShadowCheck(reloaded, ownKeyWinsTie: false);
                   KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
+                  SyncDiffSnapshot afterReloadSnap = TryCaptureSnapshot(reloaded);
+                  LastChangeSummary = TryComputeSingleDirectionSummary(beforeLocalSnap, afterReloadSnap, SyncChangeDirection.Received);
                 }
 
+                UpdateObservedHashFromBase(cachingFileStorage, ioc);
                 CompleteSyncSuccess(reloaded);
 
                 new Handler(Looper.MainLooper).Post(() =>
@@ -468,6 +581,7 @@ namespace keepass2android
           if (cachingFileStorage.HasLocalChanges(ioc))
           {
             ThrowIfInterrupted();
+            byte[] remoteBytes = remoteData.ToArray();
             //but we have local changes -> upload:
             StatusLogger.UpdateSubMessage(_app.GetResourceString(UiStringKey.UploadingFile));
             try
@@ -482,8 +596,12 @@ namespace keepass2android
               return;
             }
             StatusLogger.UpdateSubMessage("");
-            var shadowResult = _database.RunReadOnlyShadowCheck(new MemoryStream(remoteData.ToArray()), ownKeyWinsTie: false);
+            var shadowResult = _database.RunReadOnlyShadowCheck(new MemoryStream(remoteBytes), ownKeyWinsTie: false);
             KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
+            SyncDiffSnapshot beforeRemoteSnap = TryCaptureSnapshotFromBytes(_database, remoteBytes);
+            SyncDiffSnapshot afterLocalSnap = TryCaptureSnapshot(_database);
+            LastChangeSummary = TryComputeSingleDirectionSummary(beforeRemoteSnap, afterLocalSnap, SyncChangeDirection.Sent);
+            UpdateObservedHashFromBase(cachingFileStorage, ioc);
             CompleteSyncSuccess();
             Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
           }
@@ -509,9 +627,10 @@ namespace keepass2android
       }
       catch (Exception e)
       {
+        LastSyncException = e;
         EndSyncRunning();
         Kp2aLog.LogUnexpectedError(e);
-        Finish(false, ExceptionUtil.GetErrorMessage(e));
+        Finish(false, ExceptionUtil.GetErrorMessage(e), exception: e);
       }
 
     }
@@ -666,6 +785,8 @@ namespace keepass2android
                 Retry(retriesLeft);
                 return;
               }
+              RemoteFileMissing = false;
+              UpdateObservedHashFromBase(cachingFileStorage, ioc);
               CompleteSyncSuccess();
               Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
             }
@@ -704,9 +825,10 @@ namespace keepass2android
         }
         catch (Exception e)
         {
+          LastSyncException = e;
           EndSyncRunning();
           Kp2aLog.LogUnexpectedError(e);
-          Finish(false, ExceptionUtil.GetErrorMessage(e));
+          Finish(false, ExceptionUtil.GetErrorMessage(e), exception: e);
         }
       }).Start();
     }

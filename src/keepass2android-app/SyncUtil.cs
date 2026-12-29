@@ -74,6 +74,9 @@ namespace keepass2android
     /// <param name="forceSynchronization">If true, sync is always started. If false, we respect the background sync options from preferences.</param>
     public void StartSynchronizeDatabase(Database database, bool forceSynchronization)
     {
+      if (database == null || !App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked)
+        return;
+
       if (!forceSynchronization)
       {
         ISharedPreferences prefs = PreferenceManager.GetDefaultSharedPreferences(App.Context);
@@ -104,7 +107,9 @@ namespace keepass2android
 
       keepass2android.modern.ModernSyncStatusTracker.ReportSyncStarted(database);
 
-      OperationWithFinishHandler task;
+      OperationWithFinishHandler task = null;
+      SynchronizeCachedDatabase cachedSyncTask = null;
+      CheckDatabaseForChanges checkChangesTask = null;
       //Deliberately not an ActionInContextInstanceOnOperationFinished: nothing in here needs the
       //activity which started the synchronization. ShowMessage ignores the context and queues the
       //message if no UI is attached, the list refresh applies to whichever group list is on screen,
@@ -113,7 +118,14 @@ namespace keepass2android
       //outlives the activity which triggered it, so it would never run at all.
       OnOperationFinishedHandler onOperationFinishedHandler = new ActionOnOperationFinished(App.Kp2a, (success, message, context) =>
       {
-        keepass2android.modern.ModernSyncStatusTracker.ReportSyncFinished(database, success, message);
+        keepass2android.modern.ModernSyncStatusTracker.ReportSyncFinished(
+            database,
+            success,
+            message,
+            exception: cachedSyncTask?.LastSyncException ?? checkChangesTask?.LastSyncException,
+            observedRemoteHash: cachedSyncTask?.ObservedRemoteHash,
+            remoteFileMissing: cachedSyncTask?.RemoteFileMissing == true,
+            changeSummary: cachedSyncTask?.LastChangeSummary);
 
         keepass2android.modern.OtherPasswordDialog.ShowIfNeeded(context, database, forceSynchronization);
 
@@ -139,12 +151,13 @@ namespace keepass2android
 
       if (filestorage is CachingFileStorage)
       {
-
-        task = new SynchronizeCachedDatabase(App.Kp2a, database, onOperationFinishedHandler, new BackgroundDatabaseModificationLocker(App.Kp2a));
+        cachedSyncTask = new SynchronizeCachedDatabase(App.Kp2a, database, onOperationFinishedHandler, new BackgroundDatabaseModificationLocker(App.Kp2a));
+        task = cachedSyncTask;
       }
       else
       {
-        task = new CheckDatabaseForChanges(App.Kp2a, onOperationFinishedHandler);
+        checkChangesTask = new CheckDatabaseForChanges(App.Kp2a, onOperationFinishedHandler);
+        task = checkChangesTask;
       }
 
       OperationRunner.Instance.Run(App.Kp2a, task);
@@ -153,6 +166,9 @@ namespace keepass2android
 
     public void TryStartPendingSyncs()
     {
+      if (!App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked || App.Kp2a.OfflineMode)
+        return;
+
       var prefs = PreferenceManager.GetDefaultSharedPreferences(_activity);
       string periodic_sync_default = _activity.GetString(Resource.String.pref_periodic_background_sync_interval_default);
       foreach (var db in App.Kp2a.OpenDatabases)
@@ -162,11 +178,23 @@ namespace keepass2android
           continue;
         }
 
-        if (db.SynchronizationPending || (prefs.GetBoolean("pref_enable_periodic_background_sync", false) &&
-                                          db.LastSyncTime != DateTime.MaxValue &&
-                                          db.LastSyncTime.AddMinutes(ParseOrDefault(
-                                              prefs.GetString("pref_periodic_background_sync_interval", periodic_sync_default),
-                                              int.Parse(periodic_sync_default))) < DateTime.Now))
+        if (App.Kp2a.SaveCoordinator.HasFailedSave(db.Ioc))
+        {
+          App.Kp2a.RetryBackgroundSave(db);
+          continue;
+        }
+
+        bool hasPendingLocal = db.SynchronizationPending;
+        if (!hasPendingLocal && db.Ioc != null && App.Kp2a.GetFileStorage(db.Ioc) is CachingFileStorage cachingStorage)
+        {
+          hasPendingLocal = cachingStorage.HasLocalChanges(db.Ioc) || cachingStorage.HasUnmergedCopies(db.Ioc);
+        }
+
+        if (hasPendingLocal || (prefs.GetBoolean("pref_enable_periodic_background_sync", false) &&
+                                db.LastSyncTime != DateTime.MaxValue &&
+                                db.LastSyncTime.AddMinutes(ParseOrDefault(
+                                    prefs.GetString("pref_periodic_background_sync_interval", periodic_sync_default),
+                                    int.Parse(periodic_sync_default))) < DateTime.Now))
         {
           Kp2aLog.Log("Triggering sync for " + App.Kp2a.GetFileStorage(db.Ioc).GetDisplayName(db.Ioc));
           StartSynchronizeDatabase(db, false);

@@ -171,6 +171,7 @@ namespace keepass2android
     {
       _lastUserVerificationElapsedMs = null;
       keepass2android.modern.Core.PasswordHealthEvaluator.ClearCache();
+      keepass2android.modern.ModernSyncStatusTracker.ScrubSensitiveState();
       keepass2android.modern.OtherPasswordDialog.Dismiss();
       UiThreadHandler.Post(() => MessagePresenter.ClearPendingMessages());
       if (OpenDatabases.Any())
@@ -468,7 +469,10 @@ namespace keepass2android
       }
 
       if (db?.Ioc != null)
+      {
+        keepass2android.modern.ModernSyncStatusTracker.ScrubSensitiveState(db.Ioc);
         _saveCoordinator?.OnDatabaseClosed(db.Ioc, CreateSaveSnapshotSafe, db);
+      }
 
       UpdateOngoingNotification();
       //TODO broadcast event so affected activities can close/update? 
@@ -1590,7 +1594,7 @@ namespace keepass2android
       string fullMsg = LocaleManager.LocalizedAppContext.GetString(Resource.String.CouldNotSaveToRemote, errorMessage);
       if (keepass2android.modern.UiInterfacePreference.IsModern(LocaleManager.LocalizedAppContext))
       {
-        keepass2android.modern.ModernSyncStatusTracker.ReportError(ioc, fullMsg);
+        keepass2android.modern.ModernSyncStatusTracker.ReportError(ioc, fullMsg, e);
         return;
       }
       ShowToast(fullMsg, MessageSeverity.Error);
@@ -1614,7 +1618,7 @@ namespace keepass2android
       string fullMsg = LocaleManager.LocalizedAppContext.GetString(Resource.String.CouldNotLoadFromRemote, errorMessage);
       if (keepass2android.modern.UiInterfacePreference.IsModern(LocaleManager.LocalizedAppContext))
       {
-        keepass2android.modern.ModernSyncStatusTracker.ReportError(ioc, fullMsg);
+        keepass2android.modern.ModernSyncStatusTracker.ReportError(ioc, fullMsg, ex);
         return;
       }
       ShowToast(fullMsg, MessageSeverity.Error);
@@ -1648,7 +1652,7 @@ namespace keepass2android
       string fullMsg = LocaleManager.LocalizedAppContext.GetString(Resource.String.NotifyOpenFromLocalDueToConflict);
       if (keepass2android.modern.UiInterfacePreference.IsModern(LocaleManager.LocalizedAppContext))
       {
-        keepass2android.modern.ModernSyncStatusTracker.ReportOutOfSync(ioc, fullMsg);
+        keepass2android.modern.ModernSyncStatusTracker.ReportOutOfSync(ioc, fullMsg, observedServerChanged: true);
         return;
       }
       ShowToast(fullMsg, MessageSeverity.Info);
@@ -2190,15 +2194,24 @@ namespace keepass2android
 
     private void StartSyncAfterBackgroundSave(Database db)
     {
-      if (db == null || !OpenDatabases.Contains(db))
+      if (db == null || !OpenDatabases.Contains(db) || !DatabaseIsUnlocked || QuickLocked)
         return;
 
       keepass2android.modern.ModernSyncStatusTracker.ReportSyncStarted(db);
 
-      var syncTask = new SynchronizeCachedDatabase(this, db, new ActionOnOperationFinished(this,
+      SynchronizeCachedDatabase? syncTask = null;
+      syncTask = new SynchronizeCachedDatabase(this, db, new ActionOnOperationFinished(this,
           (success, message, context) =>
           {
-            OnSyncAfterSaveFinished(context, db, success, message);
+            OnSyncAfterSaveFinished(
+                context,
+                db,
+                success,
+                message,
+                syncTask?.LastSyncException,
+                syncTask?.ObservedRemoteHash,
+                syncTask?.RemoteFileMissing == true,
+                syncTask?.LastChangeSummary);
           }), new BackgroundDatabaseModificationLocker(this));
       OperationRunner.Instance.Run(this, syncTask);
     }
@@ -2417,10 +2430,30 @@ namespace keepass2android
 
     public void OnSyncAfterSaveFinished(Context ctx, Database db, bool success, string message)
     {
+      OnSyncAfterSaveFinished(ctx, db, success, message, null, null, false, null);
+    }
+
+    public void OnSyncAfterSaveFinished(
+        Context ctx,
+        Database db,
+        bool success,
+        string message,
+        Exception? exception,
+        string? observedRemoteHash,
+        bool remoteFileMissing,
+        SyncChangeSummary? changeSummary)
+    {
       keepass2android.modern.OtherPasswordDialog.ShowIfNeeded(ctx, db, false);
       if (keepass2android.modern.UiInterfacePreference.IsModern(LocaleManager.LocalizedAppContext))
       {
-        keepass2android.modern.ModernSyncStatusTracker.ReportSyncFinished(db, success, message);
+        keepass2android.modern.ModernSyncStatusTracker.ReportSyncFinished(
+            db,
+            success,
+            message,
+            exception: exception,
+            observedRemoteHash: observedRemoteHash,
+            remoteFileMissing: remoteFileMissing,
+            changeSummary: changeSummary);
         return;
       }
       ShowMessage(ctx, message, success ? MessageSeverity.Info : MessageSeverity.Error);

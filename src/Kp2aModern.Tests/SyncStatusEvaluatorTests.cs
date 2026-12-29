@@ -1,0 +1,282 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Net.Sockets;
+using keepass2android;
+using keepass2android.modern.Core;
+using Xunit;
+
+namespace Kp2aModern.Tests
+{
+  public sealed class SyncStatusEvaluatorTests
+  {
+    [Fact]
+    public void Evaluate_CoversAllFourHashBasedSyncStatesWithDesktopWording()
+    {
+      // 1. Server unchanged, local unchanged -> Synced
+      var synced = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        BaseVersionHash = "hash-base",
+        LocalVersionHash = "hash-base",
+        ObservedServerHash = "hash-base"
+      });
+      Assert.Equal(DetailedSyncStatus.Synced, synced.Status);
+      Assert.Equal("Synced", synced.Title);
+      Assert.False(synced.LocalChanged);
+      Assert.False(synced.ServerChanged);
+
+      // 2. Server unchanged, local changed -> Changes here to upload
+      var localOnly = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        BaseVersionHash = "hash-base",
+        LocalVersionHash = "hash-local-new",
+        ObservedServerHash = "hash-base"
+      });
+      Assert.Equal(DetailedSyncStatus.LocalChanged, localOnly.Status);
+      Assert.Equal("Changes here to upload", localOnly.Title);
+      Assert.True(localOnly.LocalChanged);
+      Assert.False(localOnly.ServerChanged);
+
+      // 3. Server changed, local unchanged -> Newer version on the server
+      var serverOnly = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        BaseVersionHash = "hash-base",
+        LocalVersionHash = "hash-base",
+        ObservedServerHash = "hash-remote-new"
+      });
+      Assert.Equal(DetailedSyncStatus.ServerChanged, serverOnly.Status);
+      Assert.Equal("Newer version on the server", serverOnly.Title);
+      Assert.False(serverOnly.LocalChanged);
+      Assert.True(serverOnly.ServerChanged);
+
+      // 4. Server changed, local changed -> Changes on both sides, will be merged
+      var bothChanged = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        BaseVersionHash = "hash-base",
+        LocalVersionHash = "hash-local-new",
+        ObservedServerHash = "hash-remote-new"
+      });
+      Assert.Equal(DetailedSyncStatus.BothChanged, bothChanged.Status);
+      Assert.Equal("Changes on both sides, will be merged", bothChanged.Title);
+      Assert.True(bothChanged.LocalChanged);
+      Assert.True(bothChanged.ServerChanged);
+    }
+
+    [Fact]
+    public void Evaluate_HandlesReachabilityMissingFileAuthAndSaveStates()
+    {
+      var unreachable = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        HasLocalChanges = true,
+        ErrorKind = SyncErrorKind.ServerUnreachable
+      });
+      Assert.Equal(DetailedSyncStatus.ServerUnreachable, unreachable.Status);
+      Assert.Equal("Server not reachable", unreachable.Title);
+      Assert.True(unreachable.LocalChanged);
+
+      var missing = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        ErrorKind = SyncErrorKind.ServerFileMissing
+      });
+      Assert.Equal(DetailedSyncStatus.ServerFileMissing, missing.Status);
+      Assert.Equal("Server file missing", missing.Title);
+
+      var refused = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        ErrorKind = SyncErrorKind.SignInRefused
+      });
+      Assert.Equal(DetailedSyncStatus.SignInRefused, refused.Status);
+      Assert.Equal("Sign-in refused", refused.Title);
+
+      var neverSynced = SyncStatusEvaluator.Evaluate(new SyncStatusInput());
+      Assert.Equal(DetailedSyncStatus.NeverSynced, neverSynced.Status);
+      Assert.Equal("Not synced yet", neverSynced.Title);
+
+      var saving = SyncStatusEvaluator.Evaluate(new SyncStatusInput { IsSaving = true });
+      Assert.Equal(DetailedSyncStatus.Syncing, saving.Status);
+      Assert.Equal("Saving changes\u2026", saving.Title);
+
+      var syncing = SyncStatusEvaluator.Evaluate(new SyncStatusInput { IsSyncing = true });
+      Assert.Equal(DetailedSyncStatus.Syncing, syncing.Status);
+      Assert.Equal("Sync in progress\u2026", syncing.Title);
+
+      var saveFailed = SyncStatusEvaluator.Evaluate(new SyncStatusInput { SaveFailed = true, IsSyncing = true });
+      Assert.Equal(DetailedSyncStatus.SaveFailed, saveFailed.Status);
+      Assert.True(saveFailed.LocalChanged);
+
+      var saveLost = SyncStatusEvaluator.Evaluate(new SyncStatusInput { SaveChangesLost = true });
+      Assert.Equal(DetailedSyncStatus.SaveChangesLost, saveLost.Status);
+    }
+
+    [Fact]
+    public void Evaluate_PendingOrUnmergedFlagsMarkLocalChangedEvenWithoutDifferingHashes()
+    {
+      var pending = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        BaseVersionHash = "same",
+        LocalVersionHash = "same",
+        HasPendingOrFailedUpload = true
+      });
+      Assert.Equal(DetailedSyncStatus.LocalChanged, pending.Status);
+      Assert.True(pending.LocalChanged);
+
+      var unmerged = SyncStatusEvaluator.Evaluate(new SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        HasUnmergedCopies = true,
+        ObservedServerChanged = true
+      });
+      Assert.Equal(DetailedSyncStatus.BothChanged, unmerged.Status);
+      Assert.True(unmerged.LocalChanged);
+      Assert.True(unmerged.ServerChanged);
+    }
+
+    [Fact]
+    public void ClassifyError_IdentifiesMissingFileAuthRefusedNetworkAndMasterPasswordSeparately()
+    {
+      Assert.Equal(SyncErrorKind.ServerFileMissing,
+          SyncStatusEvaluator.ClassifyError(new FileNotFoundException("No such file")));
+      Assert.Equal(SyncErrorKind.ServerFileMissing,
+          SyncStatusEvaluator.ClassifyError(new IOException("wrapped", new FileNotFoundException("missing"))));
+      Assert.Equal(SyncErrorKind.ServerFileMissing,
+          SyncStatusEvaluator.ClassifyError(null, "SFTP error 2: No such file or directory"));
+      Assert.Equal(SyncErrorKind.ServerFileMissing,
+          SyncStatusEvaluator.ClassifyError(null, "HTTP 404 Not Found"));
+
+      Assert.Equal(SyncErrorKind.SignInRefused,
+          SyncStatusEvaluator.ClassifyError(new UnauthorizedAccessException("denied")));
+      Assert.Equal(SyncErrorKind.SignInRefused,
+          SyncStatusEvaluator.ClassifyError(new Exception("com.jcraft.jsch.JSchException: Auth fail")));
+      Assert.Equal(SyncErrorKind.SignInRefused,
+          SyncStatusEvaluator.ClassifyError(null, "Permission denied (publickey)"));
+      Assert.Equal(SyncErrorKind.SignInRefused,
+          SyncStatusEvaluator.ClassifyError(null, "Vault SSH key unavailable while locked"));
+      Assert.Equal(SyncErrorKind.SignInRefused,
+          SyncStatusEvaluator.ClassifyError(null, "UnknownHostKey: host key verification failed"));
+      Assert.Equal(SyncErrorKind.SignInRefused,
+          SyncStatusEvaluator.ClassifyError(null, "401 Unauthorized"));
+
+      Assert.Equal(SyncErrorKind.ServerUnreachable,
+          SyncStatusEvaluator.ClassifyError(new SocketException((int)SocketError.HostUnreachable)));
+      Assert.Equal(SyncErrorKind.ServerUnreachable,
+          SyncStatusEvaluator.ClassifyError(new HttpRequestException("connection refused")));
+      Assert.Equal(SyncErrorKind.ServerUnreachable,
+          SyncStatusEvaluator.ClassifyError(null, "java.net.UnknownHostException: vault.example.test"));
+      Assert.Equal(SyncErrorKind.ServerUnreachable,
+          SyncStatusEvaluator.ClassifyError(null, "java.net.SocketTimeoutException: failed to connect"));
+      Assert.Equal(SyncErrorKind.ServerUnreachable,
+          SyncStatusEvaluator.ClassifyError(null, "OfflineModeException: cannot connect offline"));
+
+      // Master password mismatch on server is a vault key error, NOT SSH/server sign-in refusal.
+      Assert.Equal(SyncErrorKind.Other,
+          SyncStatusEvaluator.ClassifyError(null, "Not synchronized: the database on the server has another master password."));
+    }
+
+    [Fact]
+    public void SanitizeStatusMessage_RedactsRawStorageUrlsAndStripsControlBidiChars()
+    {
+      string raw = "Failed to sync\nsftp://alice:s3cr3t@vault.example.test:2222/srv/vault.kdbx\u202E (url=https://user:pw@cloud.example/dav/db.kdbx)";
+      string sanitized = SyncStatusEvaluator.SanitizeStatusMessage(raw);
+
+      Assert.DoesNotContain("sftp://", sanitized, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("https://", sanitized, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("s3cr3t", sanitized, StringComparison.Ordinal);
+      Assert.DoesNotContain("vault.example.test", sanitized, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain('\n', sanitized);
+      Assert.DoesNotContain('\u202E', sanitized);
+      Assert.Contains("[remote location]", sanitized);
+    }
+
+    [Fact]
+    public void SyncDiffEngine_ComputesSingleDirectionAndMergedSummariesWithDesktopParity()
+    {
+      DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1700001000L);
+      var before = new SyncDiffSnapshot(new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase)
+      {
+        ["e1"] = new SyncDiffItemSnapshot("e1", false, "Bank", 100, 100, false, "root"),
+        ["e2"] = new SyncDiffItemSnapshot("e2", false, "Email", 100, 100, false, "root"),
+        ["e3"] = new SyncDiffItemSnapshot("e3", false, "Old Service", 100, 100, false, "root"),
+        ["e4"] = new SyncDiffItemSnapshot("e4", false, "Shared Conflict", 100, 100, false, "root")
+      });
+
+      var remote = new SyncDiffSnapshot(new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase)
+      {
+        ["e1"] = new SyncDiffItemSnapshot("e1", false, "Bank", 200, 100, false, "root"),
+        ["e2"] = new SyncDiffItemSnapshot("e2", false, "Email", 100, 100, false, "root"),
+        ["e3"] = new SyncDiffItemSnapshot("e3", false, "Old Service", 100, 200, isRecycled: true, "bin"),
+        ["e4"] = new SyncDiffItemSnapshot("e4", false, "Shared Conflict", 200, 100, false, "root"),
+        ["e5"] = new SyncDiffItemSnapshot("e5", false, "New From Desktop", 200, 200, false, "root")
+      });
+
+      var local = new SyncDiffSnapshot(new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase)
+      {
+        ["e1"] = new SyncDiffItemSnapshot("e1", false, "Bank", 100, 100, false, "root"),
+        ["e2"] = new SyncDiffItemSnapshot("e2", false, "Email", 210, 100, false, "root"),
+        ["e3"] = new SyncDiffItemSnapshot("e3", false, "Old Service", 100, 100, false, "root"),
+        ["e4"] = new SyncDiffItemSnapshot("e4", false, "Shared Conflict", 210, 100, false, "root"),
+        ["e6"] = new SyncDiffItemSnapshot("e6", false, "Added On Phone", 210, 210, false, "root")
+      });
+
+      var merged = new SyncDiffSnapshot(new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase)
+      {
+        ["e1"] = new SyncDiffItemSnapshot("e1", false, "Bank", 200, 100, false, "root"),
+        ["e2"] = new SyncDiffItemSnapshot("e2", false, "Email", 210, 100, false, "root"),
+        ["e3"] = new SyncDiffItemSnapshot("e3", false, "Old Service", 100, 200, isRecycled: true, "bin"),
+        ["e4"] = new SyncDiffItemSnapshot("e4", false, "Shared Conflict", 220, 100, false, "root"),
+        ["e5"] = new SyncDiffItemSnapshot("e5", false, "New From Desktop", 200, 200, false, "root"),
+        ["e6"] = new SyncDiffItemSnapshot("e6", false, "Added On Phone", 210, 210, false, "root")
+      });
+
+      SyncChangeSummary pullOnly = SyncDiffEngine.ComputeSingleDirection(before, remote, SyncChangeDirection.Received, now);
+      Assert.True(pullOnly.HasChanges);
+      Assert.Equal(1, pullOnly.AddedCount);
+      Assert.Equal(2, pullOnly.ChangedCount);
+      Assert.Equal(1, pullOnly.DeletedCount);
+      Assert.Equal("Last sync changes \u00B7 1 added, 2 changed, 1 deleted", pullOnly.FormatHeader());
+      Assert.Contains(pullOnly.Items, i => i.SafeLabel == "New From Desktop" && i.Action == SyncChangeAction.Added);
+      Assert.Contains(pullOnly.Items, i => i.SafeLabel == "Old Service" && i.Action == SyncChangeAction.Deleted);
+      Assert.Contains(pullOnly.Items, i => i.SafeLabel == "Bank" && i.Action == SyncChangeAction.Changed);
+
+      SyncChangeSummary twoWay = SyncDiffEngine.ComputeMerged(local, remote, merged, now);
+      Assert.True(twoWay.HasChanges);
+      Assert.Equal(2, twoWay.AddedCount);
+      Assert.Equal(3, twoWay.ChangedCount);
+      Assert.Equal(1, twoWay.DeletedCount);
+      Assert.Contains(twoWay.Items, i => i.SafeLabel == "Shared Conflict" && i.Direction == SyncChangeDirection.Both);
+      Assert.Contains(twoWay.Items, i => i.SafeLabel == "Added On Phone" && i.Direction == SyncChangeDirection.Sent);
+      Assert.Contains(twoWay.Items, i => i.SafeLabel == "New From Desktop" && i.Direction == SyncChangeDirection.Received);
+    }
+
+    [Fact]
+    public void SyncChangeSummary_TruncatesLongTitlesAndCapsListAtEightItems()
+    {
+      DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1700001000L);
+      var items = new List<SyncChangeItem>();
+      for (int i = 0; i < 11; i++)
+      {
+        string rawTitle = i == 0
+            ? "Very Long Entry Title \u202E" + new string('A', 80) + "\nline2"
+            : $"Item {i}";
+        items.Add(new SyncChangeItem($"id-{i}", SyncChangeAction.Added, SyncChangeDirection.Received, isGroup: false, safeLabel: rawTitle));
+      }
+
+      var summary = new SyncChangeSummary(now, items);
+      IReadOnlyList<string> lines = summary.FormatLines();
+
+      Assert.Equal(9, lines.Count); // 8 items + overflow line
+      Assert.Equal("\u2026 and 3 more", lines[8]);
+      Assert.DoesNotContain('\u202E', lines[0]);
+      Assert.DoesNotContain('\n', lines[0]);
+      Assert.EndsWith("\u2026", lines[0]);
+    }
+  }
+}

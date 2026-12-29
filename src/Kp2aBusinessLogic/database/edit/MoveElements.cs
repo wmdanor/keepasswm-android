@@ -27,35 +27,106 @@ namespace keepass2android.database.edit
 {
   public class MoveElements : OperationWithFinishHandler
   {
-    private readonly List<IStructureItem> _elementsToMove;
-    private readonly PwGroup _targetGroup;
+    private readonly List<KeyValuePair<IStructureItem, PwGroup>> _elementMoves;
     private readonly IKp2aApp _app;
 
-    public MoveElements(List<IStructureItem> elementsToMove, PwGroup targetGroup, IKp2aApp app, OnOperationFinishedHandler operationFinishedHandler) : base(app, operationFinishedHandler)
+    /// <summary>
+    /// When true, clears <see cref="IStructureItem.PreviousParentGroup"/> on every moved item.
+    /// Items moved out of the Recycle Bin into a non-recycled group also clear it automatically.
+    /// </summary>
+    public bool ClearPreviousParentGroup { get; set; }
+
+    /// <summary>
+    /// When true (used by Recycle Bin restore), verifies atomically under database locks that
+    /// every destination group is still live and not inside the Recycle Bin.
+    /// </summary>
+    public bool RequireNonRecycledTargets { get; set; }
+
+    public MoveElements(List<IStructureItem> elementsToMove, PwGroup targetGroup, IKp2aApp app, OnOperationFinishedHandler operationFinishedHandler)
+        : base(app, operationFinishedHandler)
     {
-      _elementsToMove = elementsToMove;
-      _targetGroup = targetGroup;
+      _elementMoves = new List<KeyValuePair<IStructureItem, PwGroup>>(elementsToMove?.Count ?? 0);
+      if (elementsToMove != null)
+      {
+        foreach (var element in elementsToMove)
+        {
+          _elementMoves.Add(new KeyValuePair<IStructureItem, PwGroup>(element, targetGroup));
+        }
+      }
       _app = app;
+    }
+
+    public MoveElements(
+        IReadOnlyList<KeyValuePair<IStructureItem, PwGroup>> elementMoves,
+        IKp2aApp app,
+        OnOperationFinishedHandler operationFinishedHandler,
+        bool clearPreviousParentGroup = false)
+        : base(app, operationFinishedHandler)
+    {
+      _elementMoves = elementMoves != null
+          ? new List<KeyValuePair<IStructureItem, PwGroup>>(elementMoves)
+          : new List<KeyValuePair<IStructureItem, PwGroup>>();
+      _app = app;
+      ClearPreviousParentGroup = clearPreviousParentGroup;
+    }
+
+    private static bool IsGroupInRecycleBin(Database db, PwGroup group)
+    {
+      if (db?.KpDatabase == null || group == null || !db.KpDatabase.RecycleBinEnabled)
+        return false;
+
+      PwUuid binUuid = db.KpDatabase.RecycleBinUuid;
+      if (binUuid == null || binUuid.Equals(PwUuid.Zero))
+        return false;
+
+      PwGroup current = group;
+      while (current != null)
+      {
+        if (current.Uuid.Equals(binUuid))
+          return true;
+        current = current.ParentGroup;
+      }
+      return false;
     }
 
     private List<Database> ResolveInvolvedDatabases(IKp2aApp app, out string error)
     {
       error = null;
       var dbs = new List<Database>();
-      Database addDatabase = _targetGroup != null ? app.TryFindDatabaseForElement(_targetGroup) : null;
-      if (addDatabase == null
-          || !addDatabase.GroupsById.TryGetValue(_targetGroup.Uuid, out PwGroup liveTarget)
-          || !ReferenceEquals(liveTarget, _targetGroup))
+      if (_elementMoves.Count == 0)
       {
         error = "Did not find target database. Did you lock it?";
         return null;
       }
-      dbs.Add(addDatabase);
 
-      foreach (var elementToMove in _elementsToMove)
+      foreach (var move in _elementMoves)
       {
+        IStructureItem elementToMove = move.Key;
+        PwGroup targetGroup = move.Value;
+        Database addDatabase = targetGroup != null ? app.TryFindDatabaseForElement(targetGroup) : null;
+        if (addDatabase == null
+            || !addDatabase.GroupsById.TryGetValue(targetGroup.Uuid, out PwGroup liveTarget)
+            || !ReferenceEquals(liveTarget, targetGroup))
+        {
+          error = "Did not find target database. Did you lock it?";
+          return null;
+        }
+        if (RequireNonRecycledTargets && IsGroupInRecycleBin(addDatabase, targetGroup))
+        {
+          error = "Target folder is no longer available.";
+          return null;
+        }
+        if (!dbs.Contains(addDatabase))
+          dbs.Add(addDatabase);
+
+        if (elementToMove == null)
+        {
+          error = "Did not find source database. Did you lock it?";
+          return null;
+        }
+
         PwGroup pgParent = elementToMove.ParentGroup;
-        if (pgParent != _targetGroup && pgParent != null)
+        if (pgParent != targetGroup && pgParent != null)
         {
           var dbRem = app.TryFindDatabaseForElement(elementToMove);
           bool isCurrent = dbRem != null && (
@@ -151,17 +222,22 @@ namespace keepass2android.database.edit
       error = null;
 
       //check if we will run into problems. Then finish with error before we start doing anything.
-      foreach (var _elementToMove in _elementsToMove)
+      foreach (var move in _elementMoves)
       {
-        PwGroup pgParent = _elementToMove.ParentGroup;
-        if (pgParent != _targetGroup)
+        IStructureItem elementToMove = move.Key;
+        PwGroup targetGroup = move.Value;
+        if (elementToMove == null || targetGroup == null)
+          continue;
+
+        PwGroup pgParent = elementToMove.ParentGroup;
+        if (pgParent != targetGroup)
         {
           if (pgParent != null)
           {
-            PwGroup group = _elementToMove as PwGroup;
+            PwGroup group = elementToMove as PwGroup;
             if (group != null)
             {
-              if ((_targetGroup == group) || (_targetGroup.IsContainedIn(group)))
+              if ((targetGroup == group) || (targetGroup.IsContainedIn(group)))
               {
                 error = _app.GetResourceString(UiStringKey.CannotMoveGroupHere);
                 return false;
@@ -171,22 +247,16 @@ namespace keepass2android.database.edit
         }
       }
 
-      HashSet<Database> removeDatabases = new HashSet<Database>();
+      var addDatabases = new List<Database>();
+      var removeDatabases = new HashSet<Database>();
       List<Database> involved = ResolveInvolvedDatabases(_app, out error);
       if (involved == null)
         return false;
 
-      Database addDatabase = involved[0];
-      if (!addDatabase.CanWrite)
+      // Pre-validate all involved databases before mutating any structure.
+      foreach (var db in involved)
       {
-        error = "Cannot save changes. File is read-only!";
-        return false;
-      }
-
-      // Pre-validate source databases before mutating any structure.
-      foreach (var dbRem in involved)
-      {
-        if (!dbRem.CanWrite)
+        if (!db.CanWrite)
         {
           error = "Cannot save changes. File is read-only!";
           return false;
@@ -195,13 +265,19 @@ namespace keepass2android.database.edit
 
       DateTime dtNow = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
 
-      foreach (var elementToMove in _elementsToMove)
+      foreach (var move in _elementMoves)
       {
+        IStructureItem elementToMove = move.Key;
+        PwGroup targetGroup = move.Value;
+        Database addDatabase = _app.FindDatabaseForElement(targetGroup);
+        if (!addDatabases.Contains(addDatabase))
+          addDatabases.Add(addDatabase);
+
         if (elementToMove.ParentGroup != null)
           _app.DirtyGroups.Add(elementToMove.ParentGroup);
 
         PwGroup pgParent = elementToMove.ParentGroup;
-        if (pgParent != _targetGroup)
+        if (pgParent != targetGroup)
         {
           if (pgParent != null) // Remove from parent
           {
@@ -209,12 +285,16 @@ namespace keepass2android.database.edit
             if (entry != null)
             {
               var dbRem = _app.FindDatabaseForElement(entry);
+              bool clearPrev = ClearPreviousParentGroup
+                  || (IsGroupInRecycleBin(dbRem, pgParent) && !IsGroupInRecycleBin(addDatabase, targetGroup));
               removeDatabases.Add(dbRem);
               dbRem.EntriesById.Remove(entry.Uuid);
               dbRem.Elements.Remove(entry);
               pgParent.Entries.Remove(entry);
-              _targetGroup.AddEntry(entry, true, true);
+              targetGroup.AddEntry(entry, true, true);
               entry.LocationChanged = dtNow;
+              if (clearPrev)
+                entry.PreviousParentGroup = PwUuid.Zero;
               addDatabase.EntriesById.Add(entry.Uuid, entry);
               addDatabase.Elements.Add(entry);
             }
@@ -222,25 +302,30 @@ namespace keepass2android.database.edit
             {
               PwGroup group = (PwGroup)elementToMove;
               var dbRem = _app.FindDatabaseForElement(@group);
+              bool clearPrev = ClearPreviousParentGroup
+                  || (IsGroupInRecycleBin(dbRem, pgParent) && !IsGroupInRecycleBin(addDatabase, targetGroup));
               dbRem.GroupsById.Remove(group.Uuid);
               dbRem.Elements.Remove(group);
               removeDatabases.Add(dbRem);
               pgParent.Groups.Remove(group);
-              _targetGroup.AddGroup(group, true, true);
+              targetGroup.AddGroup(group, true, true);
               group.LocationChanged = dtNow;
+              if (clearPrev)
+                group.PreviousParentGroup = PwUuid.Zero;
               addDatabase.GroupsById.Add(group.Uuid, group);
               addDatabase.Elements.Add(group);
             }
           }
         }
+
+        _app.DirtyGroups.Add(targetGroup);
       }
 
-      _app.DirtyGroups.Add(_targetGroup);
-
-      //first save the database where we added the elements
-      allDatabasesToSave = new List<Database> { addDatabase };
+      //first save the databases where we added the elements
+      allDatabasesToSave = new List<Database>(addDatabases);
       //then all databases where we removed elements:
-      removeDatabases.RemoveWhere(db => db == addDatabase);
+      foreach (var db in addDatabases)
+        removeDatabases.Remove(db);
       allDatabasesToSave.AddRange(removeDatabases);
       return true;
     }

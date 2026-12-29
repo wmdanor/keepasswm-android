@@ -511,6 +511,7 @@ namespace keepass2android.Io
         hashingRemoteStream.Close();
         hash = MemUtil.ByteArrayToHexString(hashingRemoteStream.Hash);
       }
+      LastObservedRemoteHash = hash;
       remoteData.Position = 0;
       return remoteData;
     }
@@ -584,6 +585,7 @@ namespace keepass2android.Io
 
       byte[] remoteBytes = data.ToArray();
       string remoteHash = MemUtil.ByteArrayToHexString(SHA256.HashData(remoteBytes));
+      LastObservedRemoteHash = remoteHash;
 
       lock (CacheLock)
       {
@@ -625,6 +627,11 @@ namespace keepass2android.Io
     /// or null if the remote write succeeded or failed due to a version conflict.
     /// </summary>
     public Exception LastRemoteSaveException { get; private set; }
+
+    /// <summary>
+    /// Latest SHA-256 hex hash observed on the remote server during this storage instance's operations.
+    /// </summary>
+    public string LastObservedRemoteHash { get; private set; }
 
     private string GetKnownRemoteVersion(IOConnectionInfo ioc)
     {
@@ -698,6 +705,7 @@ namespace keepass2android.Io
         remoteTrans.CommitWrite();
       }
       //success. Update base-version of cache. The local version may be a newer one which was saved in the meantime.
+      LastObservedRemoteHash = hash;
       lock (CacheLock)
         File.WriteAllText(BaseVersionFilePath(ioc), hash);
     }
@@ -979,6 +987,44 @@ namespace keepass2android.Io
     {
       lock (CacheLock)
         return File.Exists(VersionFilePath(ioc)) ? GetLocalVersionHash(ioc) : null;
+    }
+
+    public bool TryGetVersionHashes(IOConnectionInfo ioc, out string localHash, out string baseHash)
+    {
+      localHash = null;
+      baseHash = null;
+      if (ioc == null)
+        return false;
+
+      lock (CacheLock)
+      {
+        string versionPath = VersionFilePath(ioc);
+        string basePath = BaseVersionFilePath(ioc);
+        if (!File.Exists(CachedFilePath(ioc)) || !File.Exists(versionPath) || !File.Exists(basePath))
+          return false;
+
+        localHash = File.ReadAllText(versionPath);
+        baseHash = File.ReadAllText(basePath);
+        return true;
+      }
+    }
+
+    public bool HasUnmergedCopies(IOConnectionInfo ioc)
+    {
+      if (ioc == null)
+        return false;
+
+      try
+      {
+        lock (CacheLock)
+        {
+          return GetUnmergedCopies(ioc).Length > 0;
+        }
+      }
+      catch
+      {
+        return false;
+      }
     }
 
     public bool HasLocalChanges(IOConnectionInfo ioc)
