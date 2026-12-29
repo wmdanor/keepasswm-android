@@ -129,7 +129,7 @@ namespace keepass2android.modern
     private bool _isActivityResumed;
     private bool _hasDeferredOfflineSync;
 #if !NoNet
-    private Android.Net.ConnectivityManager.NetworkCallback? _networkCallback;
+    private VaultNetworkCallback? _networkCallback;
     private Java.Lang.Runnable? _networkRestoreRetryRunnable;
 #endif
 
