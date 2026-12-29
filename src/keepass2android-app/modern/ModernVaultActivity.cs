@@ -1155,7 +1155,7 @@ namespace keepass2android.modern
       {
         RegisterNetworkCallback();
         TryTriggerAutoSync(AutoSyncTriggerReason.Resume);
-        if (App.Kp2a.OpenDatabases.Count > 1 && !App.Kp2a.OfflineMode)
+        if (App.Kp2a.OpenDatabases.Skip(1).Any() && !App.Kp2a.OfflineMode)
         {
           new SyncUtil(this).TryStartPendingSyncs();
         }
