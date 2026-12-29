@@ -13,21 +13,23 @@
 //   You should have received a copy of the GNU General Public License
 //   along with Keepass2Android.  If not, see <http://www.gnu.org/licenses/>.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using Android.Content;
+using Android.Content.PM;
 using Android.Preferences;
 using keepass2android;
+using keepass2android.services.Kp2aCredentialProvider;
 using Kp2aAutofillParser;
 
 namespace keepass2android.services.AutofillBase
 {
-
-
   internal class Kp2aDigitalAssetLinksDataSource : IKp2aDigitalAssetLinksDataSource
   {
-
     private const string Autofilltrustedapps = "AutoFillTrustedApps";
+    private const string Autofilltrustedlinks = "AutoFillTrustedLinks";
     private readonly Context _ctx;
 
     public Kp2aDigitalAssetLinksDataSource(Context ctx)
@@ -35,29 +37,58 @@ namespace keepass2android.services.AutofillBase
       _ctx = ctx;
     }
 
-    public static bool IsTrustedBrowser(string packageName)
+    public bool IsTrustedBrowser(string packageName)
     {
-      return _trustedBrowsers.Contains(packageName);
+      string certFingerprint = GetInstalledSigningCertFingerprint(_ctx, packageName);
+      return IsTrustedBrowser(packageName, certFingerprint);
+    }
+
+    private bool IsTrustedBrowser(string packageName, string certFingerprint)
+    {
+      if (string.IsNullOrWhiteSpace(packageName) || string.IsNullOrWhiteSpace(certFingerprint))
+        return false;
+
+      var allowedApps = PrivilegedAppsAllowlist.GetBundledApps(_ctx)
+        .Concat(PrivilegedAppsAllowlist.GetCustomApps(_ctx))
+        .Select(app => (app.PackageName, (IEnumerable<string>)app.Fingerprints));
+      return AutofillTrustPinHelper.IsCertificatePinnedAllowed(packageName, certFingerprint, allowedApps);
     }
 
     public bool IsTrustedApp(string packageName)
     {
-      if (IsTrustedBrowser(packageName))
+      string certFingerprint = GetInstalledSigningCertFingerprint(_ctx, packageName);
+      return IsTrustedApp(packageName, certFingerprint);
+    }
+
+    private bool IsTrustedApp(string packageName, string certFingerprint)
+    {
+      if (string.IsNullOrWhiteSpace(packageName) || string.IsNullOrWhiteSpace(certFingerprint))
+        return false;
+      if (IsTrustedBrowser(packageName, certFingerprint))
         return true;
+
       var prefs = PreferenceManager.GetDefaultSharedPreferences(_ctx);
-      var trustedApps = prefs.GetStringSet(Autofilltrustedapps, new List<string>()).ToHashSet();
-      return trustedApps.Contains(packageName);
+      var trustedApps = prefs.GetStringSet(Autofilltrustedapps, new List<string>());
+      return AutofillTrustPinHelper.IsPinnedAppTrusted(trustedApps, packageName, certFingerprint);
     }
 
     public bool IsTrustedLink(string domain, string targetPackage)
     {
-      //we can fill everything into trusted apps (aka browsers)
-      if (IsTrustedApp(targetPackage))
+      if (string.IsNullOrWhiteSpace(domain) || string.IsNullOrWhiteSpace(targetPackage))
+        return false;
+
+      string certFingerprint = GetInstalledSigningCertFingerprint(_ctx, targetPackage);
+      if (string.IsNullOrWhiteSpace(certFingerprint))
+        return false;
+
+      // We can fill everything into certificate-verified trusted apps (browsers)
+      if (IsTrustedApp(targetPackage, certFingerprint))
         return true;
-      //see if the user explicitly allows to fill credentials for domain into targetPackage:
+
+      // See if the user explicitly allowed filling credentials for domain into this certificate-pinned package
       var prefs = PreferenceManager.GetDefaultSharedPreferences(_ctx);
-      var trustedLinks = prefs.GetStringSet("AutoFillTrustedLinks", new List<string>()).ToHashSet();
-      return trustedLinks.Contains(BuildLink(domain, targetPackage));
+      var trustedLinks = prefs.GetStringSet(Autofilltrustedlinks, new List<string>());
+      return AutofillTrustPinHelper.IsPinnedLinkTrusted(trustedLinks, domain, targetPackage, certFingerprint);
     }
 
     public bool IsEnabled()
@@ -67,83 +98,84 @@ namespace keepass2android.services.AutofillBase
 
     public void RememberAsTrustedApp(string packageName)
     {
+      string certFingerprint = GetInstalledSigningCertFingerprint(_ctx, packageName);
+      string pinnedKey = AutofillTrustPinHelper.BuildPinnedAppKey(packageName, certFingerprint);
+      if (pinnedKey == null)
+      {
+        Kp2aLog.Log($"Autofill DAL: refused to remember unverified app '{packageName}' without a single signing certificate.");
+        return;
+      }
+
       var prefs = PreferenceManager.GetDefaultSharedPreferences(_ctx);
       var trustedApps = prefs.GetStringSet(Autofilltrustedapps, new List<string>()).ToHashSet();
-      trustedApps.Add(packageName);
+      trustedApps.Add(pinnedKey);
       prefs.Edit().PutStringSet(Autofilltrustedapps, trustedApps).Commit();
-
     }
 
     public void RememberTrustedLink(string domain, string package)
     {
+      string certFingerprint = GetInstalledSigningCertFingerprint(_ctx, package);
+      string pinnedLink = AutofillTrustPinHelper.BuildPinnedLinkKey(domain, package, certFingerprint);
+      if (pinnedLink == null)
+      {
+        Kp2aLog.Log($"Autofill DAL: refused to remember unverified link for '{package}' without a single signing certificate.");
+        return;
+      }
+
       var prefs = PreferenceManager.GetDefaultSharedPreferences(_ctx);
-      var trustedLinks = prefs.GetStringSet("AutoFillTrustedLinks", new List<string>()).ToHashSet();
-      trustedLinks.Add(BuildLink(domain, package));
-      prefs.Edit().PutStringSet("AutoFillTrustedLinks", trustedLinks).Commit();
+      var trustedLinks = prefs.GetStringSet(Autofilltrustedlinks, new List<string>()).ToHashSet();
+      trustedLinks.Add(pinnedLink);
+      prefs.Edit().PutStringSet(Autofilltrustedlinks, trustedLinks).Commit();
     }
 
-    private static string BuildLink(string domain, string package)
+    internal static string GetInstalledSigningCertFingerprint(Context ctx, string packageName)
     {
-      return domain + " + " + package;
+      if (ctx == null || string.IsNullOrWhiteSpace(packageName))
+        return null;
+
+      try
+      {
+        var pm = ctx.PackageManager;
+        if (pm == null)
+          return null;
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(28))
+        {
+          var packageInfo = pm.GetPackageInfo(packageName, PackageInfoFlags.SigningCertificates);
+          var signingInfo = packageInfo?.SigningInfo;
+          // Reject multi-signer APKs and do not fall back to deprecated v1 Signatures on API 28+.
+          if (signingInfo == null || signingInfo.HasMultipleSigners)
+            return null;
+
+          var signers = signingInfo.GetApkContentsSigners();
+          if (signers == null || signers.Length != 1)
+            return null;
+
+          byte[] certBytes = signers[0]?.ToByteArray();
+          if (certBytes == null || certBytes.Length == 0)
+            return null;
+
+          return AutofillTrustPinHelper.FormatCertFingerprint(SHA256.HashData(certBytes));
+        }
+
+#pragma warning disable CS0618, CA1422 // PackageInfoFlags.Signatures is only used on API < 28
+        var legacyInfo = pm.GetPackageInfo(packageName, PackageInfoFlags.Signatures);
+        var legacySignatures = legacyInfo?.Signatures;
+#pragma warning restore CS0618, CA1422
+        if (legacySignatures == null || legacySignatures.Count != 1)
+          return null;
+
+        byte[] legacyBytes = legacySignatures[0]?.ToByteArray();
+        if (legacyBytes == null || legacyBytes.Length == 0)
+          return null;
+
+        return AutofillTrustPinHelper.FormatCertFingerprint(SHA256.HashData(legacyBytes));
+      }
+      catch (Exception e)
+      {
+        Kp2aLog.Log($"Autofill DAL: failed to resolve signing certificate for {packageName}: {e.Message}");
+        return null;
+      }
     }
-
-
-    static readonly HashSet<string> _trustedBrowsers = new HashSet<string>
-    {
-      // Chrome variants
-      "com.android.browser",
-      "com.android.chrome",
-      "com.chrome.beta",
-      "com.chrome.canary",
-      "com.chrome.dev",
-      "com.google.android.apps.chrome",
-      "com.google.android.apps.chrome_dev",
-      "org.chromium.chrome",
-        
-      // Firefox variants
-      "org.mozilla.fenix",
-      "org.mozilla.fennec_fdroid",
-      "org.mozilla.firefox",
-      "org.mozilla.firefox_beta",
-      "org.mozilla.focus",
-      "org.mozilla.klar",
-      "org.mozilla.reference.browser",
-        
-      // Microsoft Edge
-      "com.microsoft.emmx",
-        
-      // Opera variants
-      "com.opera.browser",
-      "com.opera.browser.beta",
-      "com.opera.mini.native",
-      "com.opera.mini.native.beta",
-      "com.opera.touch",
-        
-      // Samsung Internet
-      "com.sec.android.app.sbrowser",
-      "com.sec.android.app.sbrowser.beta",
-        
-      // Other established browsers
-      "com.amazon.cloud9",
-      "com.brave.browser",
-      "com.kiwibrowser.browser",
-      "com.vivaldi.browser",
-      "com.yandex.browser",
-        
-      // Privacy-focused browsers
-      "acr.browser.barebones",
-      "acr.browser.lightning",
-      "io.github.forkmaintainers.iceraven",
-      "mark.via.gp",
-      "org.bromite.bromite",
-      "org.cromite.cromite",
-      "org.ironfoxoss.ironfox",
-      "org.ironfoxoss.ironfox.nightly",
-        
-      // Regional/specialized browsers
-      "jp.hazuki.yuzubrowser",
-      "org.codeaurora.swe.browser",
-    };
-
   }
 }

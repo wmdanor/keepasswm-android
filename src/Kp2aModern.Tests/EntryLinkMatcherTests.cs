@@ -193,5 +193,32 @@ namespace Kp2aModern.Tests
       Assert.Equal(0, Score("example.com", key, "https://example.com"));
       Assert.Equal(0, Score("androidapp://com.example.app", key, "androidapp://com.example.app"));
     }
+
+    [Theory]
+    [InlineData("http://example.com", "https://example.com")]
+    [InlineData("http://example.com", "example.com")]
+    [InlineData("http://login.example.com", "https://example.com")]
+    [InlineData("http://login.example.com", "example.com")]
+    [InlineData("http://www.example.com", "https://www.example.com")]
+    [InlineData("ftp://example.com", "https://example.com")]
+    [InlineData("https://example.com", "ssh://example.com")]
+    public void CleartextHttpQueryNeverMatchesHttpsOrSchemelessEntries(string query, string saved)
+    {
+      Assert.Equal(0, Score(query, "URL", saved));
+      Assert.Equal(0, Score(query, "KP2A_URL_1", saved));
+      Assert.False(EntryLinkMatcher.IsSameSiteOrApp(query, new Dictionary<string, string> { ["URL"] = saved }, PublicSuffixes));
+    }
+
+    [Theory]
+    [InlineData("http://example.com", "http://example.com")]
+    [InlineData("http://login.example.com", "http://example.com")]
+    [InlineData("https://example.com", "http://example.com")]
+    [InlineData("https://example.com", "https://example.com")]
+    [InlineData("https://example.com", "example.com")]
+    public void ExplicitHttpEntryStillMatchesHttpAndUpgradesToHttps(string query, string saved)
+    {
+      Assert.True(Score(query, "URL", saved) > 0);
+      Assert.True(EntryLinkMatcher.IsSameSiteOrApp(query, new Dictionary<string, string> { ["URL"] = saved }, PublicSuffixes));
+    }
   }
 }

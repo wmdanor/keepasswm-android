@@ -54,8 +54,9 @@ namespace keepass2android
     {
       string trimmedQuery = (query ?? string.Empty).Trim();
       string? queryPackage = GetPackageName(trimmedQuery);
-      string? queryHost = queryPackage == null ? GetHost(trimmedQuery) : null;
-      if (queryPackage == null && queryHost == null)
+      string? queryHost = null;
+      string? queryScheme = null;
+      if (queryPackage == null && !TryParseWebTarget(trimmedQuery, out queryHost, out queryScheme))
         return 0;
 
       int best = 0;
@@ -72,9 +73,11 @@ namespace keepass2android
           if (string.Equals(package, queryPackage, StringComparison.Ordinal))
             return ExactMatch;
         }
-        else if (package == null)
+        else if (package == null && TryParseWebTarget(value, out string? entryHost, out string? entryScheme))
         {
-          best = Math.Max(best, GetHostScore(queryHost!, GetHost(value), publicSuffixes));
+          if (!IsSchemeCompatible(queryScheme, entryScheme))
+            continue;
+          best = Math.Max(best, GetHostScore(queryHost!, entryHost, publicSuffixes));
         }
       }
       return best;
@@ -92,8 +95,9 @@ namespace keepass2android
         return true;
 
       string trimmedQuery = (query ?? string.Empty).Trim();
-      string? queryHost = GetPackageName(trimmedQuery) == null ? GetHost(trimmedQuery) : null;
-      string? queryDomain = queryHost == null ? null : publicSuffixes.GetRegistrableDomain(queryHost);
+      if (GetPackageName(trimmedQuery) != null || !TryParseWebTarget(trimmedQuery, out string? queryHost, out string? queryScheme))
+        return false;
+      string? queryDomain = publicSuffixes.GetRegistrableDomain(queryHost!);
       if (queryDomain == null)
         return false;
 
@@ -101,11 +105,32 @@ namespace keepass2android
       {
         if (!IsLinkField(field.Key) || IsAppField(field.Key) || GetPackageName((field.Value ?? string.Empty).Trim()) != null)
           continue;
-        string? host = GetHost(field.Value);
-        if (host != null && publicSuffixes.GetRegistrableDomain(host) == queryDomain)
+        if (TryParseWebTarget(field.Value, out string? host, out string? entryScheme)
+            && IsSchemeCompatible(queryScheme, entryScheme)
+            && publicSuffixes.GetRegistrableDomain(host!) == queryDomain)
           return true;
       }
       return false;
+    }
+
+    private static bool IsSchemeCompatible(string? queryScheme, string? entryScheme)
+    {
+      if (string.Equals(queryScheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+      {
+        // Never downgrade https:// or schemeless (default-HTTPS) saved credentials onto a cleartext http:// page.
+        return string.Equals(entryScheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+      }
+
+      if (queryScheme == null || string.Equals(queryScheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+      {
+        // HTTPS or legacy schemeless queries may match HTTPS, schemeless, or HTTP entries (allowing HTTP->HTTPS upgrade),
+        // but must not match unrelated non-HTTP(S) schemes.
+        return entryScheme == null
+               || string.Equals(entryScheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+               || string.Equals(entryScheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+      }
+
+      return string.Equals(queryScheme, entryScheme, StringComparison.OrdinalIgnoreCase);
     }
 
     private static int GetHostScore(string queryHost, string? entryHost, PublicSuffixList publicSuffixes)
@@ -147,21 +172,37 @@ namespace keepass2android
     /// </summary>
     public static string? GetHost(string? url)
     {
+      return TryParseWebTarget(url, out string? host, out _) ? host : null;
+    }
+
+    private static bool TryParseWebTarget(string? url, out string? host, out string? explicitScheme)
+    {
+      host = null;
+      explicitScheme = null;
+
       string text = (url ?? string.Empty).Trim();
       if (!Uri.TryCreate(text, UriKind.RelativeOrAbsolute, out Uri? uri))
-        return null;
+        return false;
 
       // Without a scheme, "google.com" is a relative URI and "google.com:8080" is one with the scheme "google.com"
-      if ((!uri.IsAbsoluteUri || (uri.Host.Length == 0 && !uri.IsFile))
-          && !Uri.TryCreate(Uri.UriSchemeHttps + Uri.SchemeDelimiter + text, UriKind.Absolute, out uri))
-        return null;
+      bool hasExplicitScheme = uri.IsAbsoluteUri && (uri.Host.Length > 0 || uri.IsFile);
+      if (!hasExplicitScheme)
+      {
+        if (!Uri.TryCreate(Uri.UriSchemeHttps + Uri.SchemeDelimiter + text, UriKind.Absolute, out uri))
+          return false;
+      }
 
       // Mail addresses and network shares have a host, but they are no websites
       if (uri.IsFile || uri.Scheme == Uri.UriSchemeMailto)
-        return null;
+        return false;
 
-      string host = uri.IdnHost.TrimEnd('.').ToLowerInvariant();
-      return host.Length > 0 ? host : null;
+      string parsedHost = uri.IdnHost.TrimEnd('.').ToLowerInvariant();
+      if (parsedHost.Length == 0)
+        return false;
+
+      host = parsedHost;
+      explicitScheme = hasExplicitScheme ? uri.Scheme.ToLowerInvariant() : null;
+      return true;
     }
   }
 }

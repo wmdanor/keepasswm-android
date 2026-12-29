@@ -93,9 +93,9 @@ namespace keepass2android.services
       }
       if (!string.IsNullOrEmpty(earlierUserName))
         outputFields.TryAdd(PwDefs.UserNameField, earlierUserName);
-      if (!string.IsNullOrEmpty(query?.WebDomain))
+      if (!string.IsNullOrEmpty(query?.WebOrigin))
       {
-        outputFields.TryAdd(PwDefs.UrlField, query.WebDomain);
+        outputFields.TryAdd(PwDefs.UrlField, query.WebOrigin);
       }
       else if (!string.IsNullOrEmpty(query?.PackageName) && !CompatBrowsers.Contains(query.PackageName))
       {

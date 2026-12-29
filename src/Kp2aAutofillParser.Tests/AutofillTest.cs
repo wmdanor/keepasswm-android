@@ -148,6 +148,99 @@ namespace Kp2aAutofillParserTest
       var second = new StructureParserBase<TestInputField>.AutofillTargetId { PackageName = package2, WebDomain = domain2 };
       Assert.Equal(expected, first.IsSameSignIn(second));
     }
+
+    [Fact]
+    public void RejectsMissingPackageId()
+    {
+      var parser = new StructureParserBase<TestInputField>(new TestLogger(), new TestDalSourceTrustAll());
+      var view = new AutofillView<TestInputField> { PackageId = "   ", WebDomain = "example.com", WebScheme = "https" };
+      Assert.Throws<System.Security.SecurityException>(() => parser.ParseForFill(view));
+    }
+
+    [Fact]
+    public void PropagatesWebSchemeAndNormalizesEmptyWebDomain()
+    {
+      var parser = new StructureParserBase<TestInputField>(new TestLogger(), new TestDalSourceTrustAll());
+
+      var httpsView = new AutofillView<TestInputField>
+      {
+        PackageId = "com.android.chrome",
+        WebDomain = "example.com",
+        WebScheme = "HTTPS"
+      };
+      var httpsTarget = parser.ParseForFill(httpsView);
+      Assert.Equal("https", httpsTarget.WebScheme);
+      Assert.Equal("https://example.com", httpsTarget.WebOrigin);
+      Assert.Equal("https://example.com", httpsTarget.DomainOrPackage);
+
+      var httpView = new AutofillView<TestInputField>
+      {
+        PackageId = "com.android.chrome",
+        WebDomain = "example.com",
+        WebScheme = "http"
+      };
+      var httpTarget = parser.ParseForFill(httpView);
+      Assert.Equal("http://example.com", httpTarget.DomainOrPackage);
+      Assert.False(httpsTarget.IsSameSignIn(httpTarget));
+
+      // Empty/whitespace WebDomain must normalize to null so DAL & native-app fallback behave consistently
+      var emptyDomainView = new AutofillView<TestInputField>
+      {
+        PackageId = "com.example.app",
+        WebDomain = "   ",
+        WebScheme = "https"
+      };
+      var nativeTarget = parser.ParseForFill(emptyDomainView);
+      Assert.Null(nativeTarget.WebDomain);
+      Assert.Null(nativeTarget.WebScheme);
+      Assert.Equal("androidapp://com.example.app", nativeTarget.DomainOrPackage);
+    }
+
+    [Theory]
+    [InlineData("file")]
+    [InlineData("javascript")]
+    [InlineData("content")]
+    [InlineData("ftp")]
+    public void RejectsNonHttpWebSchemes(string scheme)
+    {
+      var parser = new StructureParserBase<TestInputField>(new TestLogger(), new TestDalSourceTrustAll());
+      var view = new AutofillView<TestInputField>
+      {
+        PackageId = "com.android.chrome",
+        WebDomain = "example.com",
+        WebScheme = scheme
+      };
+      Assert.Throws<System.Security.SecurityException>(() => parser.ParseForFill(view));
+    }
+
+    [Fact]
+    public void CertificatePinningRejectsSpoofedOrUnpinnedPackages()
+    {
+      const string chromeCert = "38:91:8A:45:3D:07:19:93:54:F8:B1:9A:F0:5E:C6:56:2C:ED:57:88:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55";
+      const string attackerCert = "AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA";
+
+      var allowlist = new[]
+      {
+        ("com.android.chrome", (IEnumerable<string>)new[] { chromeCert })
+      };
+
+      Assert.True(AutofillTrustPinHelper.IsCertificatePinnedAllowed("com.android.chrome", chromeCert.ToLowerInvariant(), allowlist));
+      Assert.False(AutofillTrustPinHelper.IsCertificatePinnedAllowed("com.android.chrome", attackerCert, allowlist));
+      Assert.False(AutofillTrustPinHelper.IsCertificatePinnedAllowed("com.android.chrome", null, allowlist));
+
+      // Legacy unpinned entries must fail closed; pinned entries match only the exact signing cert
+      string pinnedApp = AutofillTrustPinHelper.BuildPinnedAppKey("com.example.custom", chromeCert)!;
+      var storedApps = new[] { "com.example.legacy", pinnedApp };
+      Assert.False(AutofillTrustPinHelper.IsPinnedAppTrusted(storedApps, "com.example.legacy", chromeCert));
+      Assert.True(AutofillTrustPinHelper.IsPinnedAppTrusted(storedApps, "com.example.custom", chromeCert));
+      Assert.False(AutofillTrustPinHelper.IsPinnedAppTrusted(storedApps, "com.example.custom", attackerCert));
+
+      string pinnedLink = AutofillTrustPinHelper.BuildPinnedLinkKey("Example.com", "com.example.app", chromeCert)!;
+      var storedLinks = new[] { "example.com + com.example.legacy", pinnedLink };
+      Assert.False(AutofillTrustPinHelper.IsPinnedLinkTrusted(storedLinks, "example.com", "com.example.legacy", chromeCert));
+      Assert.True(AutofillTrustPinHelper.IsPinnedLinkTrusted(storedLinks, "example.com", "com.example.app", chromeCert));
+      Assert.False(AutofillTrustPinHelper.IsPinnedLinkTrusted(storedLinks, "example.com", "com.example.app", attackerCert));
+    }
   }
 
   public class TestDalSourceTrustAll : IKp2aDigitalAssetLinksDataSource
