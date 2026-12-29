@@ -12,9 +12,9 @@ namespace keepass2android
   public static class DatabaseComparison
   {
     /// <summary>
-    /// Returns false if merging <paramref name="own"/> into <paramref name="other"/> would bring back a change.
-    /// Deletions which are missing in <paramref name="other"/> do not count: nothing is lost if an item comes back,
-    /// and apps which do not synchronize deletions would add the item again each time.
+    /// Returns false if merging <paramref name="own"/> into <paramref name="other"/> would bring back a change,
+    /// including permanent deletions in <c>own.DeletedObjects</c> that <paramref name="other"/> has not yet
+    /// observed or superseded with a newer/same-second edit.
     /// </summary>
     public static bool ContainsAllChanges(PwDatabase other, PwDatabase own)
     {
@@ -37,8 +37,12 @@ namespace keepass2android
         if (!deletions.TryGetValue(deleted.Uuid, out DateTime known) || IsNewer(deleted.DeletionTime, known))
           deletions[deleted.Uuid] = deleted.DeletionTime;
       }
+      // Matches PwDatabase.ApplyDeletions and rules/merge.md Section 5 Rule 7:
+      // an item is deleted iff lastModification < deletion (UTC whole seconds);
+      // same-second ties keep the live edit.
       bool WasDeleted(PwUuid uuid, DateTime lastModification) =>
-        deletions.TryGetValue(uuid, out DateTime deletion) && !IsNewer(lastModification, deletion);
+        deletions.TryGetValue(uuid, out DateTime deletion)
+        && PwEntryMergeUtil.CompareUtcSeconds(lastModification, deletion, true) < 0;
 
       var groups = other.RootGroup.GetGroups(true).Append(other.RootGroup).ToLookup(group => group.Uuid);
       foreach (PwGroup group in own.RootGroup.GetGroups(true).Append(own.RootGroup))
@@ -60,6 +64,63 @@ namespace keepass2android
               : !HasVersion(otherEntry, entry)
                 || IsNewer(entry.LocationChanged, otherEntry.LocationChanged))
           return false;
+      }
+
+      var ownDeletions = new Dictionary<PwUuid, DateTime>();
+      foreach (PwDeletedObject deleted in own.DeletedObjects)
+      {
+        if (!ownDeletions.TryGetValue(deleted.Uuid, out DateTime known) || IsNewer(deleted.DeletionTime, known))
+          ownDeletions[deleted.Uuid] = deleted.DeletionTime;
+      }
+
+      if (ownDeletions.Count > 0)
+      {
+        var customIcons = other.CustomIcons.ToLookup(icon => icon.Uuid);
+        foreach (KeyValuePair<PwUuid, DateTime> kvp in ownDeletions)
+        {
+          PwUuid uuid = kvp.Key;
+          DateTime ownDeletion = kvp.Value;
+
+          // RootGroup is never deleted by PwDatabase.ApplyDeletions; ignore any malformed tombstone for it.
+          if (uuid.Equals(other.RootGroup.Uuid))
+            continue;
+
+          PwEntry otherEntry = entries[uuid].FirstOrDefault();
+          if (otherEntry != null)
+          {
+            // Per rules/merge.md Section 5 Rule 7 and PwDatabase.ApplyDeletions:
+            // edit_time < deletion_time -> deletion wins (must merge, not fast-forward);
+            // edit_time >= deletion_time -> edit survives and tombstone is dropped (other already matches).
+            if (PwEntryMergeUtil.CompareUtcSeconds(otherEntry.LastModificationTime, ownDeletion, true) < 0)
+              return false;
+            continue;
+          }
+
+          PwGroup otherGroup = groups[uuid].FirstOrDefault();
+          if (otherGroup != null)
+          {
+            if (PwEntryMergeUtil.CompareUtcSeconds(otherGroup.LastModificationTime, ownDeletion, true) < 0)
+              return false;
+            continue;
+          }
+
+          PwCustomIcon otherIcon = customIcons[uuid].FirstOrDefault();
+          if (otherIcon != null)
+          {
+            // Matches PwDatabase.MergeInCustomIcons: icon survives only when LastModificationTime > DeletionTime.
+            bool iconNewer = otherIcon.LastModificationTime.HasValue
+                && PwEntryMergeUtil.CompareUtcSeconds(otherIcon.LastModificationTime.Value, ownDeletion, false) > 0;
+            if (!iconNewer)
+              return false;
+            continue;
+          }
+
+          // Item is absent from other: require other to hold the tombstone at >= ownDeletion
+          // so tombstones are not silently lost across multi-device syncs (rules/merge.md Section 5 Rule 7).
+          if (!deletions.TryGetValue(uuid, out DateTime otherDeletion)
+              || PwEntryMergeUtil.CompareUtcSeconds(otherDeletion, ownDeletion, false) < 0)
+            return false;
+        }
       }
 
       return true;

@@ -193,6 +193,8 @@ namespace keepass2android.database.edit
         }
       }
 
+      DateTime dtNow = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+
       foreach (var elementToMove in _elementsToMove)
       {
         if (elementToMove.ParentGroup != null)
@@ -212,6 +214,7 @@ namespace keepass2android.database.edit
               dbRem.Elements.Remove(entry);
               pgParent.Entries.Remove(entry);
               _targetGroup.AddEntry(entry, true, true);
+              entry.LocationChanged = dtNow;
               addDatabase.EntriesById.Add(entry.Uuid, entry);
               addDatabase.Elements.Add(entry);
             }
@@ -224,6 +227,7 @@ namespace keepass2android.database.edit
               removeDatabases.Add(dbRem);
               pgParent.Groups.Remove(group);
               _targetGroup.AddGroup(group, true, true);
+              group.LocationChanged = dtNow;
               addDatabase.GroupsById.Add(group.Uuid, group);
               addDatabase.Elements.Add(group);
             }

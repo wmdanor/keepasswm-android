@@ -12,6 +12,7 @@ namespace KeePassLibTests
   /// <summary>
   /// The phone uploads a version, and another device replaces it. Did that device know the changes of the phone?
   /// </summary>
+  [Collection("LocalTimeZone")]
   public class DatabaseComparisonTests
   {
     private static readonly DateTime Start = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
@@ -230,6 +231,7 @@ namespace KeePassLibTests
 
     [Theory]
     [InlineData(2, true)]
+    [InlineData(0, false)]
     [InlineData(-2, false)]
     public void EntryDeletedElsewhereIsOnlyMissingIfEditedLater(int deletedMinute, bool contained)
     {
@@ -253,11 +255,139 @@ namespace KeePassLibTests
     }
 
     [Fact]
-    public void OverwrittenDeletionDoesNotCount()
+    public void OverwrittenEntryDeletionIsMissingAndMergedBack()
     {
+      // Stale remote still contains live _entry modified at Start, while phone deleted it at Start + 1 min.
       var desktop = Copy(_phone);
       _phone.RootGroup.Entries.Remove(_entry);
       _phone.DeletedObjects.Add(new PwDeletedObject(_entry.Uuid, Start.AddMinutes(1)));
+
+      Assert.False(IsContainedIn(desktop));
+      Assert.Null(Find(_phone, _entry));
+      Assert.Contains(_phone.DeletedObjects, d => d.Uuid.Equals(_entry.Uuid));
+    }
+
+    [Theory]
+    [InlineData(1)] // Same-second tie: edit_time == deletion_time -> edit survives per rules/merge.md Rule 7
+    [InlineData(2)] // Strictly newer edit: edit_time > deletion_time -> edit survives
+    public void OverwrittenEntryDeletionSupersededByEditAtOrAfterDeletionIsContained(int remoteEditMinute)
+    {
+      var desktop = Copy(_phone);
+      Edit(Find(desktop, _entry), "Edited on desktop", remoteEditMinute);
+
+      _phone.RootGroup.Entries.Remove(_entry);
+      _phone.DeletedObjects.Add(new PwDeletedObject(_entry.Uuid, Start.AddMinutes(1)));
+
+      // Remote already holds the winning live edit and no tombstone (matches post-merge state -> no sync loop).
+      Assert.True(IsContainedIn(desktop));
+      Assert.NotNull(Find(_phone, _entry));
+      Assert.Equal("Edited on desktop", Find(_phone, _entry).Strings.ReadSafe(PwDefs.TitleField));
+      Assert.DoesNotContain(_phone.DeletedObjects, d => d.Uuid.Equals(_entry.Uuid));
+    }
+
+    [Fact]
+    public void OverwrittenGroupDeletionIsMissingAndMergedBackWithoutSyncLoop()
+    {
+      // Case 1: Stale remote still has empty _group older than phone's deletion -> must merge and delete _group.
+      var desktopEmpty = Copy(_phone);
+      _phone.RootGroup.Groups.Remove(_group);
+      _phone.DeletedObjects.Add(new PwDeletedObject(_group.Uuid, Start.AddMinutes(1)));
+
+      Assert.False(IsContainedIn(desktopEmpty));
+      Assert.Null(_phone.RootGroup.FindGroup(_group.Uuid, true));
+      Assert.Contains(_phone.DeletedObjects, d => d.Uuid.Equals(_group.Uuid));
+
+      // Case 2: Remote has _group older than deletion, but containing a new live entry -> MergeIn keeps _group
+      // (SafeCanDeleteGroup == false), drops the obsolete group tombstone, and settles without looping.
+      var desktopWithChild = Copy(_phone);
+      var recreatedGroup = new PwGroup(false, false)
+      {
+        Uuid = _group.Uuid,
+        Name = "Group",
+        LastModificationTime = Start,
+        LocationChanged = Start,
+      };
+      desktopWithChild.RootGroup.AddGroup(recreatedGroup, true);
+      PwEntry newChild = AddEntry(desktopWithChild, recreatedGroup, "Child added on desktop", 2);
+      desktopWithChild.DeletedObjects.Clear();
+
+      Assert.False(IsContainedIn(desktopWithChild));
+      Assert.NotNull(_phone.RootGroup.FindGroup(_group.Uuid, true));
+      Assert.NotNull(Find(_phone, newChild));
+      Assert.DoesNotContain(_phone.DeletedObjects, d => d.Uuid.Equals(_group.Uuid));
+    }
+
+    [Fact]
+    public void OverwrittenGroupDeletionSupersededBySameSecondOrNewerEditIsContained()
+    {
+      var desktop = Copy(_phone);
+      PwGroup desktopGroup = desktop.RootGroup.FindGroup(_group.Uuid, true);
+      desktopGroup.Name = "Renamed on desktop";
+      desktopGroup.LastModificationTime = Start.AddMinutes(1);
+
+      _phone.RootGroup.Groups.Remove(_group);
+      _phone.DeletedObjects.Add(new PwDeletedObject(_group.Uuid, Start.AddMinutes(1)));
+
+      Assert.True(IsContainedIn(desktop));
+      Assert.NotNull(_phone.RootGroup.FindGroup(_group.Uuid, true));
+      Assert.DoesNotContain(_phone.DeletedObjects, d => d.Uuid.Equals(_group.Uuid));
+    }
+
+    [Fact]
+    public void OverwrittenCustomIconDeletionMatchesMergeInCustomIconsRules()
+    {
+      var iconId = new PwUuid(true);
+      _phone.CustomIcons.Add(new PwCustomIcon(iconId, new byte[] { 1, 2, 3 })
+      {
+        LastModificationTime = Start,
+      });
+
+      // Stale remote has older icon -> must merge to delete icon.
+      var desktopOlder = Copy(_phone);
+      _phone.CustomIcons.Clear();
+      _phone.DeletedObjects.Add(new PwDeletedObject(iconId, Start.AddMinutes(1)));
+      Assert.False(DatabaseComparison.ContainsAllChanges(desktopOlder, _phone));
+
+      // Remote icon at exact same second as deletion -> MergeInCustomIcons still deletes it -> must merge.
+      var desktopSameSec = Copy(desktopOlder);
+      desktopSameSec.CustomIcons[0].LastModificationTime = Start.AddMinutes(1);
+      Assert.False(DatabaseComparison.ContainsAllChanges(desktopSameSec, _phone));
+
+      // Remote icon strictly newer than deletion -> MergeInCustomIcons keeps icon & drops tombstone -> contained.
+      var desktopNewer = Copy(desktopOlder);
+      desktopNewer.CustomIcons[0].LastModificationTime = Start.AddMinutes(2);
+      Assert.True(DatabaseComparison.ContainsAllChanges(desktopNewer, _phone));
+    }
+
+    [Fact]
+    public void AbsentItemDeletionTombstoneRequiresEqualOrNewerTombstoneInOther()
+    {
+      var absentId = new PwUuid(true);
+      var desktop = Copy(_phone);
+
+      _phone.DeletedObjects.Add(new PwDeletedObject(absentId, Start.AddMinutes(2)));
+
+      // Missing tombstone in remote -> must merge so tombstone propagates to 3rd devices.
+      Assert.False(DatabaseComparison.ContainsAllChanges(desktop, _phone));
+
+      // Older tombstone in remote -> must merge to advance tombstone timestamp.
+      desktop.DeletedObjects.Add(new PwDeletedObject(absentId, Start.AddMinutes(1)));
+      Assert.False(DatabaseComparison.ContainsAllChanges(desktop, _phone));
+
+      // Equal tombstone timestamp in remote -> contained.
+      desktop.DeletedObjects.GetAt(0).DeletionTime = Start.AddMinutes(2);
+      Assert.True(DatabaseComparison.ContainsAllChanges(desktop, _phone));
+
+      // Newer tombstone timestamp in remote -> contained.
+      desktop.DeletedObjects.GetAt(0).DeletionTime = Start.AddMinutes(3);
+      Assert.True(DatabaseComparison.ContainsAllChanges(desktop, _phone));
+    }
+
+    [Fact]
+    public void MalformedRootGroupTombstoneDoesNotCauseSyncLoop()
+    {
+      var desktop = Copy(_phone);
+      _phone.DeletedObjects.Add(new PwDeletedObject(_phone.RootGroup.Uuid, Start.AddMinutes(5)));
       Assert.True(DatabaseComparison.ContainsAllChanges(desktop, _phone));
     }
 

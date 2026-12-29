@@ -117,6 +117,7 @@ namespace keepass2android
         Db.GroupsById[pgRecycleBin.Uuid] = pgRecycleBin;
         Db.Elements.Add(pgRecycleBin);
         Db.KpDatabase.RecycleBinUuid = pgRecycleBin.Uuid;
+        Db.KpDatabase.RecycleBinChanged = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
 
         bGroupListUpdateRequired = true;
       }
@@ -186,7 +187,7 @@ namespace keepass2android
       PwGroup pgRecycleBin = pd.RootGroup.FindGroup(pd.RecycleBinUuid, true);
 
       bool bUpdateGroupList = false;
-      DateTime dtNow = DateTime.Now;
+      DateTime dtNow = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
 
       PwGroup pgParent = pe.ParentGroup;
       if (pgParent != null)
@@ -208,6 +209,7 @@ namespace keepass2android
           EnsureRecycleBinExists(ref pgRecycleBin, ref bUpdateGroupList);
 
           pgRecycleBin.AddEntry(pe, true, true);
+          pe.LocationChanged = dtNow;
           pe.Touch(false);
 
           touchedGroups.Add(pgParent);
@@ -239,6 +241,16 @@ namespace keepass2android
         return;
       }
 
+      if (PreDeleteValidator != null)
+      {
+        string preDeleteError = PreDeleteValidator();
+        if (preDeleteError != null)
+        {
+          Finish(false, preDeleteError);
+          return;
+        }
+      }
+
       List<PwGroup> touchedGroups = new List<PwGroup>();
       List<PwGroup> permanentlyDeletedGroups = new List<PwGroup>();
       PerformDelete(touchedGroups, permanentlyDeletedGroups);
@@ -258,18 +270,47 @@ namespace keepass2android
 
     public override void Run()
     {
-      if (Db == null || !System.Linq.Enumerable.Contains(App.OpenDatabases, Db))
-      {
-        Finish(false, "Cannot save changes. Database was closed or reloaded.");
-        return;
-      }
-
       StatusLogger.UpdateMessage(StatusMessage);
 
       List<PwGroup> touchedGroups = new List<PwGroup>();
       List<PwGroup> permanentlyDeletedGroups = new List<PwGroup>();
-      Android.Util.Log.Debug("KP2A", "Calling PerformDelete..");
-      PerformDelete(touchedGroups, permanentlyDeletedGroups);
+      string preDeleteError = null;
+
+      App.DatabasesBackgroundModificationLock.EnterReadLock();
+      try
+      {
+        lock (App.LiveDatabaseEditLock)
+        {
+          if (Db == null || !System.Linq.Enumerable.Contains(App.OpenDatabases, Db))
+          {
+            preDeleteError = "Cannot save changes. Database was closed or reloaded.";
+          }
+          else if (!Db.CanWrite)
+          {
+            preDeleteError = "Cannot save changes. File is read-only!";
+          }
+          else if (PreDeleteValidator != null)
+          {
+            preDeleteError = PreDeleteValidator();
+          }
+
+          if (preDeleteError == null)
+          {
+            Android.Util.Log.Debug("KP2A", "Calling PerformDelete..");
+            PerformDelete(touchedGroups, permanentlyDeletedGroups);
+          }
+        }
+      }
+      finally
+      {
+        App.DatabasesBackgroundModificationLock.ExitReadLock();
+      }
+
+      if (preDeleteError != null)
+      {
+        Finish(false, preDeleteError);
+        return;
+      }
 
       _operationFinishedHandler = new ActionOnOperationFinished(App, (success, message, context) =>
       {
@@ -305,6 +346,17 @@ namespace keepass2android
 
     }
 
+    /// <summary>
+    /// Optional validator executed atomically under <c>DatabasesBackgroundModificationLock</c> (read lock)
+    /// and <c>LiveDatabaseEditLock</c> immediately before <see cref="PerformDelete"/>.
+    /// Return <c>null</c> to proceed, or an error message to abort cleanly with zero mutations.
+    /// </summary>
+    public Func<string> PreDeleteValidator
+    {
+      get;
+      set;
+    }
+
     public bool ShowDatabaseIocInStatus
     {
       get;
@@ -315,6 +367,30 @@ namespace keepass2android
 
     public abstract UiStringKey StatusMessage { get; }
 
+    private void CollectDescendantEntriesAndGroupsForPermanentDelete(
+        PwGroup pg,
+        PwDatabase pd,
+        DateTime dtNow,
+        List<PwGroup> permanentlyDeletedGroups)
+    {
+      foreach (PwEntry childEntry in pg.Entries)
+      {
+        Db.EntriesById.Remove(childEntry.Uuid);
+        Db.Elements.Remove(childEntry);
+      }
+
+      foreach (PwGroup childGroup in pg.Groups)
+      {
+        if (childGroup.Uuid.Equals(pd.EntryTemplatesGroup))
+        {
+          pd.EntryTemplatesGroup = PwUuid.Zero;
+          pd.EntryTemplatesGroupChanged = dtNow;
+        }
+        CollectDescendantEntriesAndGroupsForPermanentDelete(childGroup, pd, dtNow, permanentlyDeletedGroups);
+        permanentlyDeletedGroups.Add(childGroup);
+      }
+    }
+
     protected bool DoDeleteGroup(PwGroup pg, List<PwGroup> touchedGroups, List<PwGroup> permanentlyDeletedGroups)
     {
       PwGroup pgParent = pg.ParentGroup;
@@ -323,24 +399,33 @@ namespace keepass2android
       PwDatabase pd = Db.KpDatabase;
       PwGroup pgRecycleBin = pd.RootGroup.FindGroup(pd.RecycleBinUuid, true);
 
+      DateTime dtNow = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow);
+
       if (pg.Uuid.Equals(pd.EntryTemplatesGroup))
       {
         pd.EntryTemplatesGroup = PwUuid.Zero;
-        pd.EntryTemplatesGroupChanged = DateTime.Now;
+        pd.EntryTemplatesGroupChanged = dtNow;
       }
 
       pgParent.Groups.Remove(pg);
       touchedGroups.Add(pgParent);
       if ((DeletePermanently) || (!CanRecycle))
       {
-        pg.DeleteAllObjects(pd);
+        CollectDescendantEntriesAndGroupsForPermanentDelete(pg, pd, dtNow, permanentlyDeletedGroups);
 
-        PwDeletedObject pdo = new PwDeletedObject(pg.Uuid, DateTime.Now);
+        uint deletedBefore = pd.DeletedObjects.UCount;
+        pg.DeleteAllObjects(pd);
+        for (uint i = deletedBefore; i < pd.DeletedObjects.UCount; i++)
+        {
+          PwDeletedObject childDeleted = pd.DeletedObjects.GetAt(i);
+          if (childDeleted != null)
+            childDeleted.DeletionTime = dtNow;
+        }
+
+        PwDeletedObject pdo = new PwDeletedObject(pg.Uuid, dtNow);
         pd.DeletedObjects.Add(pdo);
 
-
         permanentlyDeletedGroups.Add(pg);
-
       }
       else // Recycle
       {
@@ -348,6 +433,7 @@ namespace keepass2android
         EnsureRecycleBinExists(ref pgRecycleBin, ref groupListUpdateRequired);
 
         pgRecycleBin.AddGroup(pg, true, true);
+        pg.LocationChanged = dtNow;
         pg.Touch(false);
         // Mark new parent (Recycle bin) touched
         touchedGroups.Add(pg.ParentGroup);

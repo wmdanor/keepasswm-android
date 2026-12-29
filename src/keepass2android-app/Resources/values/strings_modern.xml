@@ -386,4 +386,40 @@
     <string name="modern_save_lost_dismiss">Dismiss</string>
     <string name="modern_save_failed_banner">Could not save changes: %1$s</string>
     <string name="saving_database_cancelled">Saving was cancelled. Your changes are still kept in memory.</string>
+
+    <!-- Recycle Bin, Trash, Restore, Select All, & Folder Picker -->
+    <string name="modern_move_to_trash">Move to Trash</string>
+    <string name="modern_move_to_trash_title">Move to Recycle Bin?</string>
+    <string name="modern_delete_permanently">Delete Permanently</string>
+    <string name="modern_delete_permanently_title">Delete permanently?</string>
+    <string name="modern_moved_to_trash">Moved to Recycle Bin</string>
+    <string name="modern_moved_items_to_trash">Moved %1$d items to Recycle Bin</string>
+    <string name="modern_deleted_permanently">Deleted permanently</string>
+    <string name="modern_deleted_items_permanently">Deleted %1$d items permanently</string>
+    <string name="modern_restore">Restore</string>
+    <string name="modern_restore_ellipsis">Restore…</string>
+    <string name="modern_restored_to_folder">Restored to %1$s</string>
+    <string name="modern_restored_items_to_folder">Restored %1$d items to %2$s</string>
+    <string name="modern_moved_to_folder">Moved to %1$s</string>
+    <string name="modern_moved_items_to_folder">Moved %1$d items to %2$s</string>
+    <string name="modern_empty_recycle_bin">Empty Recycle Bin</string>
+    <string name="modern_empty_recycle_bin_short">Empty Trash</string>
+    <string name="modern_empty_recycle_bin_title">Empty Recycle Bin?</string>
+    <string name="modern_recycle_bin_emptied">Recycle Bin emptied</string>
+    <string name="modern_recycle_bin_empty_title">Recycle Bin is empty</string>
+    <string name="modern_recycle_bin_empty_hint">Deleted items appear here when Recycle Bin is enabled.</string>
+    <string name="modern_recycle_bin_folders_only_title">Recycled folders in Recycle Bin</string>
+    <string name="modern_recycle_bin_folders_only_hint">Tap Empty Trash to permanently remove recycled folders.</string>
+    <string name="modern_recycled_entry_banner">This item is in the Recycle Bin</string>
+    <string name="modern_select_all">Select All</string>
+    <string name="modern_select_all_short">All</string>
+    <string name="modern_trash_short">Trash</string>
+    <string name="modern_folder_picker_move_title">Move to Folder</string>
+    <string name="modern_folder_picker_restore_title">Restore to Folder</string>
+    <string name="modern_folder_picker_choose_title">Choose Folder</string>
+    <string name="modern_folder_picker_search">Search folders…</string>
+    <string name="modern_folder_picker_none">No matching folders</string>
+    <string name="modern_folder_picker_current">current</string>
+    <string name="modern_folder_vault_root">Vault Root</string>
+    <string name="modern_delete_aborted_changed">Vault changed while confirming. Please review and try again.</string>
 </resources>
