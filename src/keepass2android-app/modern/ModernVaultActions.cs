@@ -437,19 +437,6 @@ namespace keepass2android.modern
       return targetGroup;
     }
 
-    public static bool CanDirectRestore(Database? db, IReadOnlyList<IStructureItem>? items)
-    {
-      if (db == null || items == null || items.Count == 0)
-        return false;
-
-      foreach (IStructureItem item in items)
-      {
-        if (ResolvePreviousParentGroup(db, item) == null)
-          return false;
-      }
-      return true;
-    }
-
     /// <summary>
     /// Restores recycled item(s) directly in 1 tap back to their <c>PreviousParentGroup</c> when
     /// every item's original folder still exists and is not recycled. Otherwise falls back to opening

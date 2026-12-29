@@ -253,89 +253,170 @@ namespace keepass2android.modern.Core
       if (string.IsNullOrEmpty(cleaned))
         return string.Empty;
 
-      string redacted = RedactQuotedUrls(cleaned);
-      redacted = RedactUnquotedUrls(redacted);
-      redacted = RedactBareCredentials(redacted);
+      string redacted = RedactSensitiveLocations(cleaned);
 
       return TruncateRunes(redacted, MaxStatusMessageRunes);
     }
 
-    private static string RedactQuotedUrls(string text)
+    private static string RedactSensitiveLocations(string text)
     {
-      if (text.IndexOf("://", StringComparison.Ordinal) < 0)
+      if (text.IndexOf("://", StringComparison.Ordinal) < 0 && text.IndexOf('@') < 0)
         return text;
 
       var sb = new StringBuilder(text.Length);
-      int pos = 0;
-      while (pos < text.Length)
+      int emitted = 0;
+      int minBareFloor = 0;
+      int i = 0;
+
+      while (i < text.Length)
       {
-        char c = text[pos];
+        char c = text[i];
+
+        // 1. Top-level quoted URL: 'scheme://...' or "scheme://..."
         if ((c == '"' || c == '\'')
-            && TryFindLeadingUrlScheme(text, pos + 1, text.Length, out int schemeSep))
+            && TryFindLeadingUrlScheme(text, i + 1, text.Length, out int quotedSep))
         {
-          int close = FindQuotedUrlClose(text, schemeSep + 3, c);
-          if (close > pos + 4)
+          int close = FindQuotedUrlClose(text, quotedSep + 3, c);
+          if (close > i + 4)
           {
+            sb.Append(text, emitted, i - emitted);
             sb.Append(c);
             sb.Append(RedactedPlaceholder);
             sb.Append(c);
-            pos = close + 1;
+            emitted = close + 1;
+            minBareFloor = emitted;
+            i = emitted;
             continue;
           }
         }
-        sb.Append(c);
-        pos++;
+
+        // 2. Unquoted URL: scheme://...
+        if (c == ':' && i + 2 < text.Length && text[i + 1] == '/' && text[i + 2] == '/')
+        {
+          int schemeStart = FindSchemeStart(text, Math.Max(emitted, minBareFloor), i);
+          if (schemeStart < i)
+          {
+            int afterSep = i + 3;
+            int clauseLimit = FindUnquotedClauseLimit(text, afterSep);
+            int urlEnd = FindUrlEndWithinClause(text, afterSep, clauseLimit);
+
+            sb.Append(text, emitted, schemeStart - emitted);
+            sb.Append(RedactedPlaceholder);
+            emitted = urlEnd;
+            minBareFloor = urlEnd;
+            i = urlEnd;
+            continue;
+          }
+
+          i += 3;
+          continue;
+        }
+
+        // 3. Bare credential without scheme: user[:pass]@host[:port][/path]
+        if (c == '@')
+        {
+          if (TryMatchHostAfterAt(text, i + 1, out int hostEnd, out bool requiresPasswordColon))
+          {
+            int floor = Math.Max(emitted, minBareFloor);
+            int clauseStart = FindCredentialClauseStart(text, floor, i);
+            int credStart = FindCredentialStart(text, clauseStart, i, out bool hasPasswordColon);
+            if (credStart < i && (!requiresPasswordColon || hasPasswordColon))
+            {
+              bool inSingleQuote = credStart > floor && text[credStart - 1] == '\'';
+              int clauseLimit = inSingleQuote
+                  ? FindSingleQuotedBareEnd(text, hostEnd)
+                  : FindUnquotedClauseLimit(text, hostEnd);
+              int credEnd = FindUrlEndWithinClause(text, hostEnd, clauseLimit, initialEnd: hostEnd);
+
+              sb.Append(text, emitted, credStart - emitted);
+              sb.Append(RedactedPlaceholder);
+              emitted = credEnd;
+              minBareFloor = credEnd;
+              i = credEnd;
+              continue;
+            }
+
+            // No credential or user:pass colon existed in [floor..i], so advancing minBareFloor
+            // past i preserves linear-time scanning without missing any later user:pass prefix.
+            minBareFloor = i + 1;
+          }
+        }
+
+        i++;
       }
+
+      if (emitted < text.Length)
+        sb.Append(text, emitted, text.Length - emitted);
+
       return sb.ToString();
+    }
+
+    private static int FindSingleQuotedBareEnd(string text, int hostEnd)
+    {
+      int close = FindQuotedUrlClose(text, hostEnd, '\'');
+      return close >= hostEnd ? close : FindUnquotedClauseLimit(text, hostEnd);
     }
 
     private static int FindQuotedUrlClose(string text, int scanStart, char quoteChar)
     {
-      int scanLimit = FindNextSeparateUrlLimit(text, scanStart);
-
-      if (scanStart >= scanLimit)
+      if (scanStart >= text.Length)
         return -1;
 
       if (quoteChar == '"')
-        return text.IndexOf('"', scanStart, scanLimit - scanStart);
+        return text.IndexOf('"', scanStart);
 
       // Single quotes (apostrophes) are legal unencoded RFC 3986 sub-delims in userinfo,
       // paths, and query values (e.g. Bob's Vault, ?token=a'b, passwords containing 'word').
       // Only treat a single quote at a quote-closing boundary as a candidate terminator, and
       // extend across inner quoted tokens when URL structure (@, /, ?, &, =, or vault extension)
-      // continues before the next clause delimiter.
+      // continues before the next clause delimiter or next separate quoted phrase.
       int bestClose = -1;
       bool sawUrlMarkerSinceBestClose = false;
-      for (int i = scanStart; i < scanLimit; i++)
+      for (int j = scanStart; j < text.Length; j++)
       {
-        char ch = text[i];
+        char ch = text[j];
         if (ch == '\'')
         {
-          bool isCloseBoundary = i + 1 >= scanLimit || IsQuoteCloseBoundary(text[i + 1]);
+          // Stop before a subsequent separate quoted URL (e.g. "'https://a','https://b'")
+          // unless this quote is query-attached inside the current URL (e.g. "?redirect='https://...'").
+          if ((j == scanStart || !IsQueryValuePrefix(text[j - 1]))
+              && TryFindLeadingUrlScheme(text, j + 1, text.Length, out _))
+          {
+            break;
+          }
+
+          bool isCloseBoundary = j + 1 >= text.Length || IsQuoteCloseBoundary(text[j + 1]);
           if (isCloseBoundary)
           {
             if (bestClose < 0 || sawUrlMarkerSinceBestClose)
             {
-              bestClose = i;
+              bestClose = j;
               sawUrlMarkerSinceBestClose = false;
             }
-            if (i + 2 < scanLimit
-                && (text[i + 1] == ':' || text[i + 1] == ';' || text[i + 1] == ',')
-                && text[i + 2] == ' ')
+            if (j + 2 < text.Length
+                && (text[j + 1] == ':' || text[j + 1] == ';' || text[j + 1] == ',')
+                && text[j + 2] == ' ')
             {
               break;
             }
+            continue;
           }
+
+          // Opening a new quoted phrase after an already-found closing quote with no intervening
+          // URL structure: stop immediately so repeated single-quoted credentials stay O(1) each.
+          if (bestClose >= 0 && !sawUrlMarkerSinceBestClose && j > bestClose && IsOpeningQuotePrefix(text[j - 1]))
+            break;
+
           continue;
         }
 
         if (bestClose >= 0)
         {
-          if ((ch == ':' || ch == ';' || ch == ',') && i + 1 < scanLimit && text[i + 1] == ' ')
+          if ((ch == ':' || ch == ';' || ch == ',') && j + 1 < text.Length && text[j + 1] == ' ')
             break;
 
           if (ch == '@' || ch == '/' || ch == '?' || ch == '&' || ch == '='
-              || (ch == '.' && MatchesVaultExtensionAt(text, i, scanLimit)))
+              || (ch == '.' && MatchesVaultExtensionAt(text, j, text.Length)))
           {
             sawUrlMarkerSinceBestClose = true;
           }
@@ -343,92 +424,6 @@ namespace keepass2android.modern.Core
       }
 
       return bestClose;
-    }
-
-    private static string RedactUnquotedUrls(string text)
-    {
-      if (text.IndexOf("://", StringComparison.Ordinal) < 0)
-        return text;
-
-      var sb = new StringBuilder(text.Length);
-      int pos = 0;
-      while (pos < text.Length)
-      {
-        int sep = text.IndexOf("://", pos, StringComparison.Ordinal);
-        if (sep < 0)
-        {
-          sb.Append(text, pos, text.Length - pos);
-          break;
-        }
-
-        int schemeStart = FindSchemeStart(text, pos, sep);
-        if (schemeStart >= sep)
-        {
-          sb.Append(text, pos, sep + 3 - pos);
-          pos = sep + 3;
-          continue;
-        }
-
-        int afterSep = sep + 3;
-        int clauseLimit = FindUrlClauseLimit(text, afterSep);
-        int urlEnd = FindUrlEndWithinClause(text, afterSep, clauseLimit);
-
-        sb.Append(text, pos, schemeStart - pos);
-        sb.Append(RedactedPlaceholder);
-        pos = urlEnd;
-      }
-      return sb.ToString();
-    }
-
-    private static string RedactBareCredentials(string text)
-    {
-      if (text.IndexOf('@') < 0)
-        return text;
-
-      var sb = new StringBuilder(text.Length);
-      int emitted = 0;
-      int minClauseStart = 0;
-      int searchPos = 0;
-
-      while (searchPos < text.Length)
-      {
-        int atIdx = text.IndexOf('@', searchPos);
-        if (atIdx < 0)
-          break;
-
-        if (!TryMatchHostAfterAt(text, atIdx + 1, out int hostEnd, out bool requiresPasswordColon))
-        {
-          searchPos = atIdx + 1;
-          continue;
-        }
-
-        int floor = Math.Max(emitted, minClauseStart);
-        int clauseStart = FindCredentialClauseStart(text, floor, atIdx);
-        int credStart = FindCredentialStart(text, clauseStart, atIdx, out bool hasPasswordColon);
-        if (credStart >= atIdx || (requiresPasswordColon && !hasPasswordColon))
-        {
-          // No credential or user:pass colon existed in [floor..atIdx], so advancing minClauseStart
-          // past atIdx preserves linear-time scanning without missing any later user:pass prefix.
-          minClauseStart = atIdx + 1;
-          searchPos = atIdx + 1;
-          continue;
-        }
-
-        bool inSingleQuote = credStart > floor && text[credStart - 1] == '\'';
-        int clauseLimit = FindUrlClauseLimit(text, hostEnd, inSingleQuote);
-        int credEnd = FindUrlEndWithinClause(text, hostEnd, clauseLimit, initialEnd: hostEnd);
-
-        sb.Append(text, emitted, credStart - emitted);
-        sb.Append(RedactedPlaceholder);
-        emitted = credEnd;
-        minClauseStart = credEnd;
-        searchPos = credEnd;
-      }
-
-      if (emitted < text.Length)
-        sb.Append(text, emitted, text.Length - emitted);
-
-      return sb.ToString();
     }
 
     private static bool TryFindLeadingUrlScheme(string text, int start, int end, out int sepIndex)
@@ -464,78 +459,84 @@ namespace keepass2android.modern.Core
       return start;
     }
 
-    private static int FindNextSeparateUrlLimit(string text, int start)
+    private static bool TryGetSeparateUrlBoundary(string text, int start, int sepIdx, out int boundary)
     {
-      int search = start;
-      while (search < text.Length)
+      boundary = sepIdx;
+      int schemeStart = FindSchemeStart(text, start, sepIdx);
+      if (schemeStart <= start || schemeStart >= sepIdx)
+        return false;
+
+      int candidate = schemeStart;
+      // Optionally step back over a bounded key= prefix (e.g. "url=https://") when preceded by a separator.
+      if (candidate > start && text[candidate - 1] == '=')
       {
-        int nextSep = text.IndexOf("://", search, StringComparison.Ordinal);
-        if (nextSep < 0)
-          return text.Length;
-
-        int schemeStart = FindSchemeStart(text, start, nextSep);
-        if (schemeStart > start && schemeStart < nextSep)
-        {
-          int boundary = schemeStart;
-          // Only step back over a key= prefix (e.g. "url=https://") when preceded by whitespace or
-          // a hard delimiter, never when preceded by query/path syntax such as '?' or '&'.
-          if (boundary > start && text[boundary - 1] == '=')
-          {
-            int keyStart = boundary - 1;
-            int minKeyStart = Math.Max(start, keyStart - MaxSchemeLength);
-            while (keyStart > minKeyStart && IsSchemeChar(text[keyStart - 1]))
-              keyStart--;
-            if (keyStart > start && IsUrlSeparatorBeforeNextUrl(text[keyStart - 1]))
-              boundary = keyStart;
-          }
-
-          if (boundary > start && IsUrlSeparatorBeforeNextUrl(text[boundary - 1]))
-          {
-            // Keep the delimiter outside the first URL (e.g. ",", ";", "(", opening quote).
-            if (text[boundary - 1] != ' ')
-              boundary--;
-            return boundary;
-          }
-        }
-
-        search = nextSep + 3;
+        int keyStart = candidate - 1;
+        int minKeyStart = Math.Max(start, keyStart - MaxSchemeLength);
+        while (keyStart > minKeyStart && IsSchemeChar(text[keyStart - 1]))
+          keyStart--;
+        if (keyStart > start && IsSeparateUrlDelimiter(text, start, keyStart - 1))
+          candidate = keyStart;
       }
 
-      return text.Length;
-    }
-
-    private static bool IsUrlSeparatorBeforeNextUrl(char c)
-    {
-      return c == ' '
-          || c == ','
-          || c == ';'
-          || c == '('
-          || c == ')'
-          || c == '"'
-          || c == '\''
-          || c == '<'
-          || c == '>'
-          || c == '{'
-          || c == '}';
-    }
-
-    private static int FindUrlClauseLimit(string text, int start, bool inSingleQuote = false)
-    {
-      int limit = FindNextSeparateUrlLimit(text, start);
-      if (inSingleQuote)
+      if (candidate > start && IsSeparateUrlDelimiter(text, start, candidate - 1))
       {
-        int quotedClose = FindQuotedUrlClose(text, start, '\'');
-        if (quotedClose >= start)
-          limit = Math.Min(limit, quotedClose);
+        boundary = text[candidate - 1] == ' ' ? candidate : candidate - 1;
+        return true;
       }
 
+      return false;
+    }
+
+    private static bool IsSeparateUrlDelimiter(string text, int start, int delimIdx)
+    {
+      char c = text[delimIdx];
+      if (c == ' ' || c == ',' || c == ';' || c == ')' || c == '}')
+        return true;
+      if (c == '(' || c == '{' || c == '\'' || c == '"')
+      {
+        // Query-attached delimiters like ?next=(https://...), ?next={https://...}, ?redirect='https://...'
+        // are nested inside the current URL rather than starting a separate URL.
+        return delimIdx == start || !IsQueryValuePrefix(text[delimIdx - 1]);
+      }
+      return false;
+    }
+
+    private static bool IsQueryValuePrefix(char c)
+    {
+      return c == '=' || c == '?' || c == '&';
+    }
+
+    private static int FindUnquotedClauseLimit(string text, int start)
+    {
       int parenDepth = 0;
       int braceDepth = 0;
-      for (int i = start; i < limit; i++)
+      bool inInnerDoubleQuote = false;
+
+      for (int j = start; j < text.Length; j++)
       {
-        char c = text[i];
-        if (c == '"' || c == '<' || c == '>')
-          return i;
+        char c = text[j];
+        if (inInnerDoubleQuote)
+        {
+          if (c == '"')
+            inInnerDoubleQuote = false;
+          else if (c == ' ')
+            return j;
+          continue;
+        }
+
+        if (c == '"')
+        {
+          if (j > start && IsQueryValuePrefix(text[j - 1]))
+          {
+            inInnerDoubleQuote = true;
+            continue;
+          }
+          return j;
+        }
+
+        if (c == '<' || c == '>')
+          return j;
+
         if (c == '(')
         {
           parenDepth++;
@@ -543,7 +544,7 @@ namespace keepass2android.modern.Core
         else if (c == ')')
         {
           if (parenDepth == 0)
-            return i;
+            return j;
           parenDepth--;
         }
         else if (c == '{')
@@ -553,16 +554,21 @@ namespace keepass2android.modern.Core
         else if (c == '}')
         {
           if (braceDepth == 0)
-            return i;
+            return j;
           braceDepth--;
         }
-        else if ((c == ':' || c == ';' || c == ',') && i + 1 < limit && text[i + 1] == ' ')
+        else if ((c == ':' || c == ';' || c == ',') && j + 1 < text.Length && text[j + 1] == ' ')
         {
-          return i;
+          return j;
+        }
+        else if (c == ':' && j + 2 < text.Length && text[j + 1] == '/' && text[j + 2] == '/')
+        {
+          if (TryGetSeparateUrlBoundary(text, start, j, out int boundary))
+            return boundary;
         }
       }
 
-      return limit;
+      return text.Length;
     }
 
     private static int FindUrlEndWithinClause(string text, int start, int clauseLimit, int? initialEnd = null)
@@ -987,7 +993,9 @@ namespace keepass2android.modern.Core
           "file not found",
           "not on the server",
           "server file missing",
-          "does not exist",
+          "file does not exist",
+          "path does not exist",
+          "document does not exist",
           "http 404",
           "status 404",
           "404 not found"))

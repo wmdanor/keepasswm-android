@@ -604,5 +604,56 @@ namespace Kp2aModern.Tests
       Assert.DoesNotContain("brien", quotedBare, StringComparison.OrdinalIgnoreCase);
       Assert.DoesNotContain("Vault", quotedBare, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void SanitizeStatusMessage_RedactsNestedQuotedParenthesizedAndBracedQueryUrlsWithoutLeakingSecrets()
+    {
+      string[] cases =
+      {
+        "Error https://cloud.example/dav/db.kdbx?redirect='https://other.example/cb';token=SECRET",
+        "Error https://cloud.example/dav/db.kdbx?redirect='https://other.example/cb',token=SECRET",
+        "Error https://cloud.example/dav/db.kdbx?redirect='https://other.example/cb'?token=SECRET",
+        "Error https://cloud.example/dav/db.kdbx?redirect=\"https://other.example/cb\"&token=SECRET",
+        "Error https://cloud.example/dav/db.kdbx?next=(https://other.example/cb)&token=SECRET",
+        "Error https://cloud.example/dav/db.kdbx?next={https://other.example/cb}&token=SECRET"
+      };
+
+      foreach (string raw in cases)
+      {
+        string sanitized = SyncStatusEvaluator.SanitizeStatusMessage(raw);
+        Assert.Equal("Error [remote location]", sanitized);
+        Assert.DoesNotContain("SECRET", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("cloud.example", sanitized, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("other.example", sanitized, StringComparison.OrdinalIgnoreCase);
+      }
+
+      string bareNested = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed for alice:pw@host.example/db.kdbx?next='https://other.example/cb';token=SECRET");
+      Assert.Equal("Auth failed for [remote location]", bareNested);
+      Assert.DoesNotContain("SECRET", bareNested, StringComparison.Ordinal);
+
+      // Narrowed ServerFileMissing does not misclassify SSH key or host errors
+      Assert.Equal(SyncErrorKind.Other, SyncStatusEvaluator.ClassifyError(null, "SSH key does not exist"));
+      Assert.Equal(SyncErrorKind.ServerFileMissing, SyncStatusEvaluator.ClassifyError(null, "Remote file does not exist"));
+    }
+
+    [Fact]
+    public void SanitizeStatusMessage_HandlesRepeatedDelimitedUrlsAndBareCredentialsInLinearTime()
+    {
+      string repeatedQuoteUrl = string.Concat(System.Linq.Enumerable.Repeat("a://\"_", 10_000));
+      string repeatedBareCreds = string.Concat(System.Linq.Enumerable.Repeat("a:b@c.d ", 8_000));
+      string repeatedQuotedBare = string.Concat(System.Linq.Enumerable.Repeat("'a:b@c.d' ", 8_000));
+
+      var sw = System.Diagnostics.Stopwatch.StartNew();
+      string r1 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedQuoteUrl);
+      string r2 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedBareCreds);
+      string r3 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedQuotedBare);
+      sw.Stop();
+
+      Assert.True(sw.ElapsedMilliseconds < 2_000, $"Expected linear-time redaction, took {sw.ElapsedMilliseconds} ms.");
+      Assert.True(r1.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+      Assert.True(r2.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+      Assert.True(r3.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+    }
   }
 }
