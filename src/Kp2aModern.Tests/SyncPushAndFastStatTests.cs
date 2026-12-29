@@ -266,11 +266,18 @@ namespace Kp2aModern.Tests
           IDatabaseFormat databaseFormat,
           bool makeCurrent,
           IDatabaseModificationWatcher modificationWatcher,
-          bool replaceOnly = false)
+          bool replaceOnly = false,
+          KeePassLib.PwDatabase? preloadedDatabase = null)
       {
         modificationWatcher?.BeforeModifyDatabases();
         try
         {
+          if (preloadedDatabase is Database preloaded)
+          {
+            preloaded.Ioc = ioConnectionInfo;
+            Database = preloaded;
+            return Database;
+          }
           string text = Encoding.UTF8.GetString(memoryStream.ToArray());
           Database.Lines = new SortedSet<string>(text.Split('\n', StringSplitOptions.RemoveEmptyEntries));
           return Database;

@@ -41,6 +41,8 @@ namespace keepass2android
   {
     public MemoryStream Data { get; set; }
     public bool RequiresSubsequentSync { get; set; }
+    public PwDatabase? PreloadedDatabase { get; set; }
+    public IDatabaseFormat? PreloadedFormat { get; set; }
   }
 
   public class LoadDb : OperationWithFinishHandler
@@ -141,10 +143,11 @@ namespace keepass2android
           }
 
           //ok, try to load the database. Let's start with Kdbx format and retry later if that is the wrong guess:
-          _format = new KdbxDatabaseFormat(KdbxDatabaseFormat.GetFormatToUse(fileStorage.GetFileExtension(_ioc)));
+          _format = preloadedData?.PreloadedFormat
+              ?? new KdbxDatabaseFormat(KdbxDatabaseFormat.GetFormatToUse(fileStorage.GetFileExtension(_ioc)));
           try
           {
-            TryLoad(databaseStream);
+            TryLoad(databaseStream, beforeFinish: null, preloadedDatabase: preloadedData?.PreloadedDatabase);
           }
           catch (InvalidCompositeKeyException) when (RequiresSubsequentSync)
           {
@@ -287,7 +290,7 @@ namespace keepass2android
       return true;
     }
 
-    Database TryLoad(MemoryStream databaseStream, Action beforeFinish = null)
+    Database TryLoad(MemoryStream databaseStream, Action beforeFinish = null, PwDatabase? preloadedDatabase = null)
     {
       Kp2aLog.Log("LoadDb: Copying database in memory");
       //create a copy of the stream so we can try again if we get an exception which indicates we should change parameters
@@ -307,7 +310,7 @@ namespace keepass2android
       try
       {
         Database newDb =
-            _app.LoadDatabase(_ioc, workingCopy, _compositeKey, StatusLogger, _format, _makeCurrent, _modificationWatcher, ReplaceOpenDatabaseOnly);
+            _app.LoadDatabase(_ioc, workingCopy, _compositeKey, StatusLogger, _format, _makeCurrent, _modificationWatcher, ReplaceOpenDatabaseOnly, preloadedDatabase);
         Kp2aLog.Log("LoadDB OK");
         try
         {
@@ -326,7 +329,7 @@ namespace keepass2android
         Finish(true, _format.SuccessMessage);
         return newDb;
       }
-      catch (OldFormatException)
+      catch (OldFormatException) when (preloadedDatabase == null)
       {
         _format = new KdbDatabaseFormat(_app);
         return TryLoad(databaseStream, beforeFinish);

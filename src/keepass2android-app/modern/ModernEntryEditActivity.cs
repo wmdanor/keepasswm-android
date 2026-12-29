@@ -161,9 +161,14 @@ namespace keepass2android.modern
     private sealed class PrimaryFieldBinding
     {
       public string Key { get; set; } = string.Empty;
+      public string Label { get; set; } = string.Empty;
       public ModernFieldType FieldType { get; set; }
       public bool IsProtected { get; set; }
-      public EditText Input { get; set; } = null!;
+      public EditText? Input { get; set; }
+      public string? OriginalRawValue { get; set; }
+      public string CurrentRawValue { get; set; } = string.Empty;
+      public bool IsEdited { get; set; }
+      public string GetRawValue() => Input != null ? (Input.Text ?? string.Empty) : CurrentRawValue;
     }
 
     private sealed class CustomFieldRow
@@ -627,7 +632,7 @@ namespace keepass2android.modern
         }
       }
 
-      string userName = _primaryBindings.FirstOrDefault(b => b.Key == PwDefs.UserNameField)?.Input.Text
+      string userName = _primaryBindings.FirstOrDefault(b => b.Key == PwDefs.UserNameField)?.GetRawValue()
           ?? (_draftStrings.TryGetValue(PwDefs.UserNameField, out var u) ? u.Value : string.Empty);
 
       _totpUriValue = OtpUriHelper.BuildOtpAuthUri(_titleEdit.Text, userName, cfg);
@@ -1178,8 +1183,150 @@ namespace keepass2android.modern
           BottomMargin = Dp(4)
         });
 
-        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        row.SetGravity(GravityFlags.CenterVertical);
+        if ((f.FieldType == ModernFieldType.YearMonth || f.FieldType == ModernFieldType.Date) && !isProtected)
+        {
+          bool hasOriginal = _draftStrings.ContainsKey(f.Key);
+          var binding = new PrimaryFieldBinding
+          {
+            Key = f.Key,
+            Label = displayLabel,
+            FieldType = f.FieldType,
+            IsProtected = false,
+            Input = null,
+            OriginalRawValue = hasOriginal ? initialVal : null,
+            CurrentRawValue = initialVal,
+            IsEdited = false
+          };
+
+          var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+          row.SetGravity(GravityFlags.CenterVertical);
+
+          var valueBtn = ModernUiWidgets.CreateInputBox(this, string.Empty,
+              GetString(f.FieldType == ModernFieldType.YearMonth
+                  ? Resource.String.modern_year_month_select_hint
+                  : Resource.String.modern_date_select_hint),
+              textSizeSp: 14f);
+          valueBtn.Focusable = false;
+          valueBtn.FocusableInTouchMode = false;
+          valueBtn.LongClickable = false;
+          valueBtn.SetCursorVisible(false);
+          valueBtn.KeyListener = null;
+
+          var pickBtn = CreateInlineBtn(GetString(Resource.String.modern_date_pick_action), primary: false);
+          var clearBtn = CreateInlineBtn(GetString(Resource.String.modern_date_clear_action), primary: false);
+
+          var legacyNotice = new TextView(this)
+          {
+            Text = GetString(Resource.String.modern_date_legacy_notice),
+            TextSize = 11.5f
+          };
+          legacyNotice.SetTextColor(ColorToken(Resource.Color.modern_text_secondary));
+          legacyNotice.SetPadding(Dp(4), Dp(3), 0, 0);
+
+          void RefreshStructuredFieldUi()
+          {
+            string raw = binding.CurrentRawValue ?? string.Empty;
+            clearBtn.Visibility = string.IsNullOrEmpty(raw) ? ViewStates.Gone : ViewStates.Visible;
+            if (string.IsNullOrEmpty(raw))
+            {
+              valueBtn.Text = string.Empty;
+              legacyNotice.Visibility = ViewStates.Gone;
+              return;
+            }
+
+            if (f.FieldType == ModernFieldType.YearMonth)
+            {
+              YearMonth? parsed = DateFieldUtils.ParseLegacyYearMonth(raw);
+              if (parsed.HasValue)
+              {
+                valueBtn.Text = DateFieldUtils.FormatDisplayYearMonth(parsed.Value);
+                legacyNotice.Visibility = ViewStates.Gone;
+              }
+              else
+              {
+                valueBtn.Text = raw;
+                legacyNotice.Visibility = ViewStates.Visible;
+              }
+            }
+            else
+            {
+              DateOnly? parsed = DateFieldUtils.ParseLegacyDate(raw);
+              if (parsed.HasValue)
+              {
+                valueBtn.Text = DateFieldUtils.FormatDisplayDate(parsed.Value);
+                legacyNotice.Visibility = ViewStates.Gone;
+              }
+              else
+              {
+                valueBtn.Text = raw;
+                legacyNotice.Visibility = ViewStates.Visible;
+              }
+            }
+          }
+
+          void OpenPicker()
+          {
+            if (f.FieldType == ModernFieldType.YearMonth)
+            {
+              ShowYearMonthPickerDialog(displayLabel, binding.CurrentRawValue,
+                  onPicked: ym =>
+                  {
+                    binding.CurrentRawValue = DateFieldUtils.FormatCanonicalYearMonth(ym);
+                    binding.IsEdited = true;
+                    _modified = true;
+                    RefreshStructuredFieldUi();
+                  },
+                  onCleared: () =>
+                  {
+                    binding.CurrentRawValue = string.Empty;
+                    binding.IsEdited = true;
+                    _modified = true;
+                    RefreshStructuredFieldUi();
+                  });
+            }
+            else
+            {
+              ShowDateFieldPickerDialog(displayLabel, binding.CurrentRawValue,
+                  onPicked: pickedDate =>
+                  {
+                    binding.CurrentRawValue = DateFieldUtils.FormatCanonicalDate(pickedDate);
+                    binding.IsEdited = true;
+                    _modified = true;
+                    RefreshStructuredFieldUi();
+                  },
+                  onCleared: () =>
+                  {
+                    binding.CurrentRawValue = string.Empty;
+                    binding.IsEdited = true;
+                    _modified = true;
+                    RefreshStructuredFieldUi();
+                  });
+            }
+          }
+
+          valueBtn.Click += (s, e) => OpenPicker();
+          pickBtn.Click += (s, e) => OpenPicker();
+          clearBtn.Click += (s, e) =>
+          {
+            binding.CurrentRawValue = string.Empty;
+            binding.IsEdited = true;
+            _modified = true;
+            RefreshStructuredFieldUi();
+          };
+
+          row.AddView(valueBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+          row.AddView(pickBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(6) });
+          row.AddView(clearBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(6) });
+
+          RefreshStructuredFieldUi();
+          _fieldsContainer.AddView(row);
+          _fieldsContainer.AddView(legacyNotice);
+          _primaryBindings.Add(binding);
+          continue;
+        }
+
+        var editRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        editRow.SetGravity(GravityFlags.CenterVertical);
 
         var edit = ModernUiWidgets.CreateInputBox(this, initialVal, displayLabel, textSizeSp: 14f);
         ModernUiWidgets.SetImeAction(edit, Android.Views.InputMethods.ImeAction.Next);
@@ -1211,7 +1358,7 @@ namespace keepass2android.modern
 
         edit.TextChanged += (s, e) => { _modified = true; };
 
-        row.AddView(edit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        editRow.AddView(edit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
 
         if (isProtected)
         {
@@ -1225,7 +1372,7 @@ namespace keepass2android.modern
               edit.SetSelection(sel);
             revBtn.Text = GetString(revealed ? Resource.String.modern_hide : Resource.String.modern_reveal);
           };
-          row.AddView(revBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(6) });
+          editRow.AddView(revBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(6) });
 
           if (f.FieldType == ModernFieldType.ProtectedInline || f.Key == PwDefs.PasswordField)
           {
@@ -1236,14 +1383,15 @@ namespace keepass2android.modern
               _generatorDrawer.Visibility = ViewStates.Visible;
               RefreshGeneratedPreview();
             };
-            row.AddView(genBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(6) });
+            editRow.AddView(genBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(6) });
           }
         }
 
-        _fieldsContainer.AddView(row);
+        _fieldsContainer.AddView(editRow);
         _primaryBindings.Add(new PrimaryFieldBinding
         {
           Key = f.Key,
+          Label = displayLabel,
           FieldType = f.FieldType,
           IsProtected = isProtected,
           Input = edit
@@ -1257,7 +1405,7 @@ namespace keepass2android.modern
       {
         _draftStrings[b.Key] = new DraftValue
         {
-          Value = b.Input.Text ?? string.Empty,
+          Value = b.GetRawValue(),
           IsProtected = b.IsProtected
         };
       }
@@ -1559,22 +1707,135 @@ namespace keepass2android.modern
     private void UpdateExpiryButton()
     {
       _expiryBtn.Visibility = _expires ? ViewStates.Visible : ViewStates.Gone;
-      _expiryBtn.Text = _expiryUtc.ToLocalTime().ToString("g", CultureInfo.CurrentUICulture);
+      var local = _expiryUtc.ToLocalTime();
+      _expiryBtn.Text = (local.Hour == 0 && local.Minute == 0)
+          ? local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+          : local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
     }
 
     private void PickExpiryDate()
     {
       var local = _expiryUtc.ToLocalTime();
-      new DatePickerDialog(this, (s, args) =>
+      var dateDialog = new DatePickerDialog(this, (s, args) =>
       {
-        new TimePickerDialog(this, (ts, targs) =>
+        var timeDialog = new TimePickerDialog(this, (ts, targs) =>
         {
           var picked = new DateTime(args.Year, args.Month + 1, args.DayOfMonth, targs.HourOfDay, targs.Minute, 0, DateTimeKind.Local);
           _expiryUtc = picked.ToUniversalTime();
+          _expires = true;
           _modified = true;
           UpdateExpiryButton();
-        }, local.Hour, local.Minute, true).Show();
-      }, local.Year, local.Month - 1, local.Day).Show();
+        }, local.Hour, local.Minute, true);
+        Util.MakeSecureDialog(timeDialog, this);
+        timeDialog.Show();
+      }, local.Year, local.Month - 1, local.Day);
+      dateDialog.SetButton((int)DialogButtonType.Neutral, GetString(Resource.String.modern_date_clear_action), (s, e) =>
+      {
+        _expires = false;
+        _expiresCb.Checked = false;
+        _modified = true;
+        UpdateExpiryButton();
+      });
+      Util.MakeSecureDialog(dateDialog, this);
+      dateDialog.Show();
+    }
+
+    private void ShowYearMonthPickerDialog(string fieldLabel, string? currentRawValue, Action<YearMonth> onPicked, Action onCleared)
+    {
+      YearMonth? parsed = DateFieldUtils.ParseLegacyYearMonth(currentRawValue);
+      var today = DateOnly.FromDateTime(DateTime.Today);
+      int initMonth = parsed?.Month ?? today.Month;
+      int initYear = Math.Clamp(parsed?.Year ?? today.Year, DateFieldUtils.MinYear, DateFieldUtils.MaxYear);
+
+      var container = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+      container.SetGravity(GravityFlags.CenterHorizontal);
+      container.SetPadding(Dp(20), Dp(16), Dp(20), Dp(8));
+
+      var monthCol = new LinearLayout(this) { Orientation = Orientation.Vertical };
+      monthCol.SetGravity(GravityFlags.CenterHorizontal);
+      var monthLbl = new TextView(this)
+      {
+        Text = GetString(Resource.String.modern_year_month_month_label),
+        TextSize = 12f
+      };
+      monthLbl.SetTypeface(null, TypefaceStyle.Bold);
+      monthLbl.SetTextColor(ColorToken(Resource.Color.modern_text_secondary));
+      monthCol.AddView(monthLbl);
+
+      var monthPicker = new NumberPicker(this)
+      {
+        MinValue = 1,
+        MaxValue = 12,
+        Value = initMonth,
+        WrapSelectorWheel = true,
+        DescendantFocusability = DescendantFocusability.BlockDescendants
+      };
+      monthPicker.SetDisplayedValues(Enumerable.Range(1, 12).Select(DateFieldUtils.MonthChoiceLabel).ToArray());
+      monthCol.AddView(monthPicker);
+
+      var yearCol = new LinearLayout(this) { Orientation = Orientation.Vertical };
+      yearCol.SetGravity(GravityFlags.CenterHorizontal);
+      var yearLbl = new TextView(this)
+      {
+        Text = GetString(Resource.String.modern_year_month_year_label),
+        TextSize = 12f
+      };
+      yearLbl.SetTypeface(null, TypefaceStyle.Bold);
+      yearLbl.SetTextColor(ColorToken(Resource.Color.modern_text_secondary));
+      yearCol.AddView(yearLbl);
+
+      var yearPicker = new NumberPicker(this)
+      {
+        MinValue = DateFieldUtils.MinYear,
+        MaxValue = DateFieldUtils.MaxYear,
+        Value = initYear,
+        WrapSelectorWheel = false
+      };
+      yearCol.AddView(yearPicker);
+
+      container.AddView(monthCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+      container.AddView(yearCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f) { MarginStart = Dp(12) });
+
+      string title = string.IsNullOrWhiteSpace(fieldLabel)
+          ? GetString(Resource.String.modern_year_month_picker_title)
+          : fieldLabel;
+
+      var dialog = new MaterialAlertDialogBuilder(this)
+          .SetTitle(title)
+          .SetView(container)
+          .SetPositiveButton(Resource.String.modern_date_set_action, (s, e) =>
+          {
+            yearPicker.ClearFocus();
+            monthPicker.ClearFocus();
+            onPicked(new YearMonth(yearPicker.Value, monthPicker.Value));
+          })
+          .SetNeutralButton(Resource.String.modern_date_clear_action, (s, e) => onCleared())
+          .SetNegativeButton(Android.Resource.String.Cancel, (s, e) => { })
+          .Create();
+      Util.MakeSecureDialog(dialog, this);
+      dialog.Show();
+    }
+
+    private void ShowDateFieldPickerDialog(string fieldLabel, string? currentRawValue, Action<DateOnly> onPicked, Action onCleared)
+    {
+      DateOnly init = DateFieldUtils.ParseLegacyDate(currentRawValue) ?? DateOnly.FromDateTime(DateTime.Today);
+      int initYear = Math.Clamp(init.Year, DateFieldUtils.MinYear, DateFieldUtils.MaxYear);
+
+      var dialog = new DatePickerDialog(this, (s, args) =>
+      {
+        if (DateFieldUtils.IsYearInBounds(args.Year))
+        {
+          onPicked(new DateOnly(args.Year, args.Month + 1, args.DayOfMonth));
+        }
+      }, initYear, init.Month - 1, init.Day);
+
+      if (!string.IsNullOrWhiteSpace(fieldLabel))
+        dialog.SetTitle(fieldLabel);
+      dialog.DatePicker.MinDate = new DateTimeOffset(new DateTime(DateFieldUtils.MinYear, 1, 1, 0, 0, 0, DateTimeKind.Local)).ToUnixTimeMilliseconds();
+      dialog.DatePicker.MaxDate = new DateTimeOffset(new DateTime(DateFieldUtils.MaxYear, 12, 31, 23, 59, 59, DateTimeKind.Local)).ToUnixTimeMilliseconds();
+      dialog.SetButton((int)DialogButtonType.Neutral, GetString(Resource.String.modern_date_clear_action), (s, e) => onCleared());
+      Util.MakeSecureDialog(dialog, this);
+      dialog.Show();
     }
 
     private void RebuildBinariesUi()
@@ -1738,6 +1999,24 @@ namespace keepass2android.modern
         }
       }
 
+      var resolvedPrimaryValues = new Dictionary<string, string>(StringComparer.Ordinal);
+      foreach (var b in _primaryBindings)
+      {
+        if (!DateFieldUtils.TryResolveFieldValueForSave(
+                b.FieldType,
+                b.GetRawValue(),
+                b.OriginalRawValue,
+                b.IsEdited,
+                string.IsNullOrWhiteSpace(b.Label) ? b.Key : b.Label,
+                out string normalizedVal,
+                out string? dateErr))
+        {
+          App.Kp2a.ShowMessage(this, dateErr ?? "Invalid date value.", MessageSeverity.Error);
+          return;
+        }
+        resolvedPrimaryValues[b.Key] = normalizedVal;
+      }
+
       string? matErr = null;
       bool materializeFailed = false;
       bool targetFolderMissing = false;
@@ -1799,7 +2078,7 @@ namespace keepass2android.modern
               targetEntry.CreateBackup(null);
             }
 
-            ApplyDraftToEntry(db, targetEntry, title);
+            ApplyDraftToEntry(db, targetEntry, title, resolvedPrimaryValues);
             targetEntry.Touch(true, false);
             StrUtil.NormalizeNewLines(targetEntry.Strings, true);
 
@@ -1909,7 +2188,7 @@ namespace keepass2android.modern
       new BlockingOperationStarter(App.Kp2a, runnable).Run();
     }
 
-    private void ApplyDraftToEntry(Database db, PwEntry entry, string title)
+    private void ApplyDraftToEntry(Database db, PwEntry entry, string title, IReadOnlyDictionary<string, string> resolvedPrimaryValues)
     {
       entry.IconId = _selectedIcon;
       entry.CustomIconUuid = _selectedCustomIconUuid ?? PwUuid.Zero;
@@ -1946,7 +2225,7 @@ namespace keepass2android.modern
       foreach (var b in _primaryBindings)
       {
         primaryKeys.Add(b.Key);
-        string val = b.Input.Text ?? string.Empty;
+        string val = resolvedPrimaryValues.TryGetValue(b.Key, out string? resolved) ? resolved : b.GetRawValue();
         bool prot = b.Key switch
         {
           PwDefs.UserNameField => db.KpDatabase.MemoryProtection.ProtectUserName,

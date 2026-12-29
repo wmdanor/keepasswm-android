@@ -947,21 +947,57 @@ namespace keepass2android.modern
           continue;
         }
 
+        var (formattedValue, dateBadgeText, dateBadgeDanger) = FormatDateFieldForDisplay(field, displayValue);
+
         AddFieldRow(
             card,
             displayLabel,
-            displayValue,
+            formattedValue,
             field.IsProtected,
             isUrl,
             showStrengthBadge: isPasswordField,
             useMonospace: isSshFingerprint || isSshPublicKey,
             fullWidthMultilineValue: isSshPublicKey,
             copyButtonText: isSshPublicKey ? _activity.GetString(Resource.String.modern_ssh_copy_public_key) : null,
-            isCopyPrimary: isSshPublicKey);
+            isCopyPrimary: isSshPublicKey,
+            badgeText: dateBadgeText,
+            badgeIsDanger: dateBadgeDanger,
+            copyValue: displayValue);
         addedFirst = true;
       }
 
       host.AddView(card, CardLayoutParams());
+    }
+
+    private (string DisplayText, string? BadgeText, bool BadgeIsDanger) FormatDateFieldForDisplay(
+        ModernEntryFieldItem field,
+        string rawValue)
+    {
+      if (field.IsProtected || string.IsNullOrEmpty(rawValue))
+        return (rawValue, null, false);
+
+      if (field.FieldType == ModernFieldType.YearMonth)
+      {
+        YearMonth? parsed = DateFieldUtils.ParseLegacyYearMonth(rawValue);
+        if (parsed.HasValue)
+        {
+          string display = DateFieldUtils.FormatDisplayYearMonth(parsed.Value);
+          bool expired = DateFieldUtils.IsExpiryFieldSemantic(field.Key, field.Label)
+              && DateFieldUtils.IsYearMonthExpired(parsed.Value);
+          return (display, expired ? _activity.GetString(Resource.String.modern_date_expired_badge) : null, expired);
+        }
+        return (rawValue, _activity.GetString(Resource.String.modern_date_unformatted_badge), false);
+      }
+
+      if (field.FieldType == ModernFieldType.Date)
+      {
+        DateOnly? parsed = DateFieldUtils.ParseLegacyDate(rawValue);
+        if (parsed.HasValue)
+          return (DateFieldUtils.FormatDisplayDate(parsed.Value), null, false);
+        return (rawValue, _activity.GetString(Resource.String.modern_date_unformatted_badge), false);
+      }
+
+      return (rawValue, null, false);
     }
 
     private void AddSshPrivateKeyCard(LinearLayout host, KeeAgentSettingsInfo keeAgentSettings)
@@ -1250,7 +1286,16 @@ namespace keepass2android.modern
       foreach (var item in customItems)
       {
         if (added) card.AddView(CreateDividerView());
-        AddFieldRow(card, item.Label, item.Value, item.IsProtected, item.FieldType == ModernFieldType.Url);
+        var (formattedValue, dateBadgeText, dateBadgeDanger) = FormatDateFieldForDisplay(item, item.Value);
+        AddFieldRow(
+            card,
+            item.Label,
+            formattedValue,
+            item.IsProtected,
+            item.FieldType == ModernFieldType.Url,
+            badgeText: dateBadgeText,
+            badgeIsDanger: dateBadgeDanger,
+            copyValue: item.Value);
         added = true;
       }
 
@@ -1532,8 +1577,12 @@ namespace keepass2android.modern
         bool useMonospace = false,
         bool fullWidthMultilineValue = false,
         string? copyButtonText = null,
-        bool isCopyPrimary = false)
+        bool isCopyPrimary = false,
+        string? badgeText = null,
+        bool badgeIsDanger = false,
+        string? copyValue = null)
     {
+      string effectiveCopyValue = copyValue ?? value;
       var block = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
       block.SetPadding(0, Dp(8), 0, Dp(8));
 
@@ -1564,6 +1613,23 @@ namespace keepass2android.modern
         }
       }
 
+      if (!string.IsNullOrEmpty(badgeText))
+      {
+        var statusBadge = new TextView(_activity)
+        {
+          Text = badgeText,
+          TextSize = 10f
+        };
+        statusBadge.SetTypeface(null, TypefaceStyle.Bold);
+        statusBadge.SetPadding(Dp(7), Dp(2), Dp(7), Dp(2));
+        statusBadge.SetBackgroundResource(badgeIsDanger ? Resource.Drawable.modern_danger_banner_bg : Resource.Drawable.modern_pill_bg);
+        statusBadge.SetTextColor(ColorToken(badgeIsDanger ? Resource.Color.modern_danger : Resource.Color.modern_text_secondary));
+        topRow.AddView(statusBadge, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
+        {
+          MarginStart = Dp(6)
+        });
+      }
+
       string effectiveCopyLabel = !string.IsNullOrEmpty(copyButtonText)
           ? copyButtonText!
           : _activity.GetString(Resource.String.modern_copy);
@@ -1571,7 +1637,7 @@ namespace keepass2android.modern
       if (fullWidthMultilineValue && !isProtected && !isUrl)
       {
         var topCopyBtn = CreateSmallButton(effectiveCopyLabel, isPrimary: isCopyPrimary);
-        topCopyBtn.Click += (s, e) => CopyWithNotice(label, value, isProtected);
+        topCopyBtn.Click += (s, e) => CopyWithNotice(label, effectiveCopyValue, isProtected);
         topRow.AddView(topCopyBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(8) });
         block.AddView(topRow);
 
@@ -1643,7 +1709,7 @@ namespace keepass2android.modern
       }
 
       var copyBtn = CreateSmallButton(effectiveCopyLabel, isPrimary: isCopyPrimary);
-      copyBtn.Click += (s, e) => CopyWithNotice(label, value, isProtected);
+      copyBtn.Click += (s, e) => CopyWithNotice(label, effectiveCopyValue, isProtected);
       valueRow.AddView(copyBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginStart = Dp(6) });
 
       block.AddView(valueRow);

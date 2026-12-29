@@ -80,6 +80,7 @@ namespace keepass2android
     /// stream for reading the data from the original file. If this is set to a non-null value, we know we need to sync
     /// </summary>
     private readonly Stream _streamForOrigFile;
+    private PwDatabase? _preloadedRemoteDb;
 
     /// <summary>
     /// Hash of the original file which is merged or which the user decided to overwrite
@@ -121,7 +122,9 @@ namespace keepass2android
     /// <param name="operationFinishedHandler"></param>
     /// <param name="dontSave"></param>
     /// <param name="streamForOrigFile">Stream for reading the data from the (changed) original location</param>
-    public SaveDb(IKp2aApp app, OnOperationFinishedHandler operationFinishedHandler, Database db, bool dontSave, Stream streamForOrigFile, IDatabaseModificationWatcher modificationWatcher = null)
+    /// <param name="modificationWatcher">Optional modification watcher</param>
+    /// <param name="preloadedRemoteDb">Optional already-decrypted remote PwDatabase from NeedsMergeWith (consumed once)</param>
+    public SaveDb(IKp2aApp app, OnOperationFinishedHandler operationFinishedHandler, Database db, bool dontSave, Stream streamForOrigFile, IDatabaseModificationWatcher modificationWatcher = null, PwDatabase? preloadedRemoteDb = null)
         : base(app, operationFinishedHandler)
     {
       _modificationWatcher = modificationWatcher ?? new NullDatabaseModificationWatcher();
@@ -129,6 +132,7 @@ namespace keepass2android
       _app = app;
       _dontSave = dontSave;
       _streamForOrigFile = streamForOrigFile;
+      _preloadedRemoteDb = preloadedRemoteDb;
       SyncInBackground = _app.SyncInBackgroundPreference;
 
     }
@@ -507,18 +511,37 @@ namespace keepass2android
       byte[] remoteBytes = stream.ToArray();
       _origFileHash = MemUtil.ByteArrayToHexString(SHA256.HashData(remoteBytes));
 
-      _db.MergeOtherVersion(new MemoryStream(remoteBytes), false, out _pendingShadowCheckResult);
-      MergedOtherVersion = true;
-
-      // When saving a snapshot in the background, also merge the other version's changes into
-      // the still-open live database so subsequent edits include them and the UI stays current.
-      if (_liveDb != null && !ReferenceEquals(_liveDb, _db) && _app.OpenDatabases.Contains(_liveDb))
+      PwDatabase? preloaded = _preloadedRemoteDb;
+      _preloadedRemoteDb = null; // consume once; never reuse across retries
+      PwDatabase? openedHere = null;
+      try
       {
-        _mergedIntoLiveDb = MergeIntoLiveDatabase(_liveDb, remoteBytes);
+        PwDatabase remoteDb = preloaded ?? (openedHere = _db.OpenOtherVersion(new MemoryStream(remoteBytes), false));
+        _db.MergeOtherVersion(remoteDb, false, out _pendingShadowCheckResult);
+        MergedOtherVersion = true;
+
+        // When saving a snapshot in the background, also merge the other version's changes into
+        // the still-open live database so subsequent edits include them and the UI stays current.
+        if (_liveDb != null && !ReferenceEquals(_liveDb, _db) && _app.OpenDatabases.Contains(_liveDb))
+        {
+          PwDatabase liveRemoteSnapshot = remoteDb.CreateSaveSnapshot();
+          try
+          {
+            _mergedIntoLiveDb = MergeIntoLiveDatabase(_liveDb, liveRemoteSnapshot);
+          }
+          finally
+          {
+            liveRemoteSnapshot.Close();
+          }
+        }
+      }
+      finally
+      {
+        openedHere?.Close();
       }
     }
 
-    private bool MergeIntoLiveDatabase(Database liveDb, byte[] remoteBytes)
+    private bool MergeIntoLiveDatabase(Database liveDb, PwDatabase remoteDb)
     {
       bool writeLockAcquired = false;
       while (_app.OpenDatabases.Contains(liveDb))
@@ -537,7 +560,7 @@ namespace keepass2android
       {
         if (!_app.OpenDatabases.Contains(liveDb))
           return false;
-        liveDb.MergeOtherVersion(new MemoryStream(remoteBytes));
+        liveDb.MergeOtherVersion(remoteDb);
       }
       finally
       {

@@ -30,6 +30,7 @@ namespace keepass2android.modern.Core
     ProtectedMultiline,
     Url,
     Date,
+    YearMonth,
     Divider
   }
 
@@ -286,6 +287,11 @@ namespace keepass2android.modern.Core
       if (string.Equals(trimmed, "Inline URL", StringComparison.OrdinalIgnoreCase)
           || string.Equals(trimmed, "URL", StringComparison.OrdinalIgnoreCase))
         return ModernFieldType.Url;
+      if (string.Equals(trimmed, "YearMonth", StringComparison.OrdinalIgnoreCase)
+          || string.Equals(trimmed, "Year-Month", StringComparison.OrdinalIgnoreCase)
+          || string.Equals(trimmed, "Year Month", StringComparison.OrdinalIgnoreCase)
+          || string.Equals(trimmed, "Card Expiry", StringComparison.OrdinalIgnoreCase))
+        return ModernFieldType.YearMonth;
       if (string.Equals(trimmed, "Date", StringComparison.OrdinalIgnoreCase)
           || string.Equals(trimmed, "Date Time", StringComparison.OrdinalIgnoreCase))
         return ModernFieldType.Date;
@@ -313,7 +319,8 @@ namespace keepass2android.modern.Core
         ModernFieldType.Multiline => "Multiline",
         ModernFieldType.ProtectedMultiline => "Protected Multiline",
         ModernFieldType.Url => "Inline URL",
-        ModernFieldType.Date => "Date Time",
+        ModernFieldType.Date => "Date",
+        ModernFieldType.YearMonth => "YearMonth",
         ModernFieldType.Divider => "Divider",
         _ => "Inline"
       };
@@ -340,8 +347,8 @@ namespace keepass2android.modern.Core
     }
 
     /// <summary>
-    /// Exact 5 built-in templates matching wmdanor/keepasswm-desktop (src/core/VaultSession.cpp).
-    /// IconNumbers correspond to KeePass PwIcon enum indices (66=Money, 37=Homebanking, 44=Note, 1=World, 9=Identity).
+    /// Exact built-in templates matching wmdanor/keepasswm-desktop (src/core/VaultSession.cpp).
+    /// IconNumbers correspond to KeePass PwIcon enum indices (66=Money, 37=Homebanking, 44=Note, 1=World, 9=Identity, 30=Terminal).
     /// </summary>
     public static List<ModernTemplateInfo> BuiltInTemplates()
     {
@@ -357,10 +364,11 @@ namespace keepass2android.modern.Core
           {
             new ModernTemplateField { Key = "Cardholder", Label = "Cardholder", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 0 },
             new ModernTemplateField { Key = "Card Number", Label = "Card Number", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 1 },
-            new ModernTemplateField { Key = "Expiration Date", Label = "Expiration Date", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 2 },
-            new ModernTemplateField { Key = "CVV", Label = "CVV", FieldType = ModernFieldType.ProtectedInline, IsProtected = true, IsCustom = true, Position = 3 },
-            new ModernTemplateField { Key = "PIN", Label = "PIN", FieldType = ModernFieldType.ProtectedInline, IsProtected = true, IsCustom = true, Position = 4 },
-            new ModernTemplateField { Key = "Issuer", Label = "Issuer", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 5 },
+            new ModernTemplateField { Key = "Valid From", Label = "Valid From", FieldType = ModernFieldType.YearMonth, IsProtected = false, IsCustom = true, Position = 2 },
+            new ModernTemplateField { Key = "Expiration Date", Label = "Expiration Date", FieldType = ModernFieldType.YearMonth, IsProtected = false, IsCustom = true, Position = 3 },
+            new ModernTemplateField { Key = "CVV", Label = "CVV", FieldType = ModernFieldType.ProtectedInline, IsProtected = true, IsCustom = true, Position = 4 },
+            new ModernTemplateField { Key = "PIN", Label = "PIN", FieldType = ModernFieldType.ProtectedInline, IsProtected = true, IsCustom = true, Position = 5 },
+            new ModernTemplateField { Key = "Issuer", Label = "Issuer", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 6 },
           }
         },
         new ModernTemplateInfo
@@ -413,10 +421,12 @@ namespace keepass2android.modern.Core
           Fields = new List<ModernTemplateField>
           {
             new ModernTemplateField { Key = "Full Name", Label = "Full Name", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 0 },
-            new ModernTemplateField { Key = "Email", Label = "Email", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 1 },
-            new ModernTemplateField { Key = "Phone", Label = "Phone", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 2 },
-            new ModernTemplateField { Key = "Address", Label = "Address", FieldType = ModernFieldType.Multiline, IsProtected = false, IsCustom = true, Position = 3 },
-            new ModernTemplateField { Key = "ID Number", Label = "ID Number", FieldType = ModernFieldType.ProtectedInline, IsProtected = true, IsCustom = true, Position = 4 },
+            new ModernTemplateField { Key = "Date of Birth", Label = "Date of Birth", FieldType = ModernFieldType.Date, IsProtected = false, IsCustom = true, Position = 1 },
+            new ModernTemplateField { Key = "Email", Label = "Email", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 2 },
+            new ModernTemplateField { Key = "Phone", Label = "Phone", FieldType = ModernFieldType.Inline, IsProtected = false, IsCustom = true, Position = 3 },
+            new ModernTemplateField { Key = "Address", Label = "Address", FieldType = ModernFieldType.Multiline, IsProtected = false, IsCustom = true, Position = 4 },
+            new ModernTemplateField { Key = "ID Number", Label = "ID Number", FieldType = ModernFieldType.ProtectedInline, IsProtected = true, IsCustom = true, Position = 5 },
+            new ModernTemplateField { Key = "ID Expiration Date", Label = "ID Expiration Date", FieldType = ModernFieldType.Date, IsProtected = false, IsCustom = true, Position = 6 },
           }
         },
         new ModernTemplateInfo
@@ -683,6 +693,42 @@ namespace keepass2android.modern.Core
 
         bool isProtected = IsProtectedFieldType(fieldType) || effectiveKey == PasswordKey;
         bool isCustom = !IsStandardFieldKey(effectiveKey) && !IsSpecialTemplateFieldKey(effectiveKey);
+        string defaultValue = rawField.DefaultValue ?? string.Empty;
+
+        if (fieldType == ModernFieldType.YearMonth)
+        {
+          if (string.IsNullOrWhiteSpace(defaultValue))
+          {
+            defaultValue = string.Empty;
+          }
+          else
+          {
+            YearMonth? parsed = DateFieldUtils.ParseLegacyYearMonth(defaultValue);
+            if (!parsed.HasValue)
+            {
+              error = $"Default value for \"{label}\" must be a valid card expiry (YYYY-MM).";
+              return false;
+            }
+            defaultValue = DateFieldUtils.FormatCanonicalYearMonth(parsed.Value);
+          }
+        }
+        else if (fieldType == ModernFieldType.Date)
+        {
+          if (string.IsNullOrWhiteSpace(defaultValue))
+          {
+            defaultValue = string.Empty;
+          }
+          else
+          {
+            DateOnly? parsed = DateFieldUtils.ParseLegacyDate(defaultValue);
+            if (!parsed.HasValue)
+            {
+              error = $"Default value for \"{label}\" must be a valid date (YYYY-MM-DD).";
+              return false;
+            }
+            defaultValue = DateFieldUtils.FormatCanonicalDate(parsed.Value);
+          }
+        }
 
         normalizedFields.Add(new ModernTemplateField
         {
@@ -692,7 +738,7 @@ namespace keepass2android.modern.Core
           IsProtected = isProtected,
           IsCustom = isCustom,
           Position = normalizedFields.Count,
-          DefaultValue = rawField.DefaultValue ?? string.Empty
+          DefaultValue = defaultValue
         });
       }
 
@@ -987,9 +1033,19 @@ namespace keepass2android.modern.Core
         usedKeys.Add(key);
         var val = entryAttributes[key];
         bool isProtected = val.IsProtected;
-        var fieldType = isProtected
-            ? (val.Value.Contains('\n') ? ModernFieldType.ProtectedMultiline : ModernFieldType.ProtectedInline)
-            : (val.Value.Contains('\n') ? ModernFieldType.Multiline : ModernFieldType.Inline);
+        ModernFieldType fieldType;
+        if (entryAttributes.TryGetValue(TemplateTypePrefix + key, out var typeAttr)
+            && !typeAttr.IsProtected
+            && !string.IsNullOrWhiteSpace(typeAttr.Value))
+        {
+          fieldType = ParseFieldType(typeAttr.Value, isProtected, key);
+        }
+        else
+        {
+          fieldType = isProtected
+              ? (val.Value.Contains('\n') ? ModernFieldType.ProtectedMultiline : ModernFieldType.ProtectedInline)
+              : (val.Value.Contains('\n') ? ModernFieldType.Multiline : ModernFieldType.Inline);
+        }
 
         items.Add(new ModernEntryFieldItem
         {

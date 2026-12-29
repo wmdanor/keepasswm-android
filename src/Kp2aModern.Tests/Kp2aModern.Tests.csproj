@@ -47,6 +47,7 @@
     <Compile Include="..\KeePassLib2Android\KeepasswmCore\MergeShadowStats.cs" Link="KeePassLib\MergeShadowStats.cs" />
     <Compile Include="..\KeePassLib2Android\Utility\MemUtil.cs" Link="KeePassLib\MemUtil.cs" />
     <Compile Include="..\keepass2android-app\Wordlist.cs" Link="Core\Wordlist.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\DateFieldUtils.cs" Link="Core\DateFieldUtils.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\ModernTemplateSchema.cs" Link="Core\ModernTemplateSchema.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\CustomFieldOrderHelper.cs" Link="Core\CustomFieldOrderHelper.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\PasswordHealthEvaluator.cs" Link="Core\PasswordHealthEvaluator.cs" />

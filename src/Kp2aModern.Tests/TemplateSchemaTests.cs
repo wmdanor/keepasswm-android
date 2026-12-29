@@ -22,10 +22,18 @@ namespace Kp2aModern.Tests
       Assert.Contains(templates, t => t.Id == ModernTemplateSchema.BuiltInSshKeyId && t.Name == "SSH Key" && t.IconNumber == 30);
 
       var card = templates.Single(t => t.Id == ModernTemplateSchema.BuiltInCreditCardId);
-      Assert.Equal(new[] { "Cardholder", "Card Number", "Expiration Date", "CVV", "PIN", "Issuer" },
+      Assert.Equal(new[] { "Cardholder", "Card Number", "Valid From", "Expiration Date", "CVV", "PIN", "Issuer" },
           card.Fields.Select(f => f.Key).ToArray());
+      Assert.Equal(ModernFieldType.YearMonth, card.Fields.Single(f => f.Key == "Valid From").FieldType);
+      Assert.Equal(ModernFieldType.YearMonth, card.Fields.Single(f => f.Key == "Expiration Date").FieldType);
       Assert.True(card.Fields.Single(f => f.Key == "CVV").IsProtected);
       Assert.False(card.Fields.Single(f => f.Key == "Card Number").IsProtected);
+
+      var identity = templates.Single(t => t.Id == ModernTemplateSchema.BuiltInIdentityId);
+      Assert.Equal(new[] { "Full Name", "Date of Birth", "Email", "Phone", "Address", "ID Number", "ID Expiration Date" },
+          identity.Fields.Select(f => f.Key).ToArray());
+      Assert.Equal(ModernFieldType.Date, identity.Fields.Single(f => f.Key == "Date of Birth").FieldType);
+      Assert.Equal(ModernFieldType.Date, identity.Fields.Single(f => f.Key == "ID Expiration Date").FieldType);
 
       var ssh = templates.Single(t => t.Id == ModernTemplateSchema.BuiltInSshKeyId);
       Assert.Equal(new[] { "Key Type", "Fingerprint", "Public Key", "Password" },
@@ -179,9 +187,11 @@ namespace Kp2aModern.Tests
 
       Assert.Equal("Title", resolved[0].Key);
       Assert.Equal("Cardholder", resolved[1].Key);
-      Assert.Equal("CVV", resolved[4].Key);
-      Assert.False(resolved[4].HasValue);
-      Assert.False(resolved[4].ExistsOnEntry);
+      Assert.Equal("Valid From", resolved[3].Key);
+      Assert.Equal("Expiration Date", resolved[4].Key);
+      Assert.Equal("CVV", resolved[5].Key);
+      Assert.False(resolved[5].HasValue);
+      Assert.False(resolved[5].ExistsOnEntry);
 
       int tierIdx = resolved.FindIndex(f => f.Key == "AccountTier");
       int branchIdx = resolved.FindIndex(f => f.Key == "Branch");

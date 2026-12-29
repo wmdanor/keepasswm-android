@@ -54,7 +54,8 @@ namespace keepass2android.modern
       ModernFieldType.Multiline,
       ModernFieldType.ProtectedMultiline,
       ModernFieldType.Url,
-      ModernFieldType.Date
+      ModernFieldType.Date,
+      ModernFieldType.YearMonth
     };
 
     private static readonly string[] TypeDisplayLabels =
@@ -64,7 +65,8 @@ namespace keepass2android.modern
       "Multiline",
       "Protected Multiline",
       "URL",
-      "Date"
+      "Date (YYYY-MM-DD)",
+      "Card Expiry (MM/YY)"
     };
 
     private ActivityDesign _activityDesign;
@@ -430,13 +432,25 @@ namespace keepass2android.modern
           rowModel.TypeSpinner = spinner;
           subRow.AddView(spinner, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
 
+          string DefaultHintFor(ModernFieldType ft) => ft switch
+          {
+            ModernFieldType.Date => GetString(Resource.String.modern_field_default_date_hint),
+            ModernFieldType.YearMonth => GetString(Resource.String.modern_field_default_year_month_hint),
+            _ => GetString(Resource.String.modern_field_default_hint)
+          };
+
           var defEdit = ModernUiWidgets.CreateInputBox(
               this,
               rowModel.Field.DefaultValue,
-              GetString(Resource.String.modern_field_default_hint),
+              DefaultHintFor(rowModel.Field.FieldType),
               textSizeSp: 13f,
               onAltSurface: true);
           rowModel.DefaultEdit = defEdit;
+          spinner.ItemSelected += (s, args) =>
+          {
+            int pos = Math.Clamp(args.Position, 0, SelectableTypes.Length - 1);
+            defEdit.Hint = DefaultHintFor(SelectableTypes[pos]);
+          };
           subRow.AddView(defEdit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f) { MarginStart = Dp(6) });
 
           box.AddView(subRow);

@@ -307,7 +307,8 @@ namespace keepass2android
 
     public Database LoadDatabase(IOConnectionInfo ioConnectionInfo, MemoryStream memoryStream,
         CompositeKey compositeKey, IKp2aStatusLogger statusLogger, IDatabaseFormat databaseFormat, bool makeCurrent,
-        IDatabaseModificationWatcher modificationWatcher, bool replaceOnly = false)
+        IDatabaseModificationWatcher modificationWatcher, bool replaceOnly = false,
+        PwDatabase? preloadedDatabase = null)
     {
 
 
@@ -338,7 +339,14 @@ namespace keepass2android
         _openAttempts.Add(ioConnectionInfo);
       }
       var newDb = new Database(new DrawableFactory(), this);
-      newDb.LoadData(this, ioConnectionInfo, memoryStream, compositeKey, statusLogger, databaseFormat);
+      if (preloadedDatabase != null)
+      {
+        newDb.LoadPreloadedData(this, ioConnectionInfo, preloadedDatabase, statusLogger, databaseFormat);
+      }
+      else
+      {
+        newDb.LoadData(this, ioConnectionInfo, memoryStream, compositeKey, statusLogger, databaseFormat);
+      }
 
       modificationWatcher.BeforeModifyDatabases();
 

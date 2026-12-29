@@ -450,9 +450,14 @@ namespace keepass2android
           byte[] remoteBytes = remoteData.ToArray();
           bool needsMerge;
           SyncDiffSnapshot beforeRemoteSnap;
+          PwDatabase? preloadedRemoteDb = null;
           try
           {
-            needsMerge = _database.NeedsMergeWith(new MemoryStream(remoteBytes), cachingFileStorage.HasOwnVersion(ioc), out beforeRemoteSnap);
+            needsMerge = _database.NeedsMergeWith(
+                new MemoryStream(remoteBytes),
+                cachingFileStorage.HasOwnVersion(ioc),
+                out beforeRemoteSnap,
+                out preloadedRemoteDb);
           }
           catch (InvalidCompositeKeyException)
           {
@@ -463,146 +468,175 @@ namespace keepass2android
             return;
           }
 
-          ForgetAnswerIfAllIsReadable();
-          if (cachingFileStorage.HasLocalChanges(ioc) || _app.HasPendingOrFailedSave(ioc) || needsMerge)
+          bool retryWithBackoff = false;
+          bool retryWithoutBackoff = false;
+          try
           {
-            ThrowIfInterrupted();
-            SyncDiffSnapshot beforeLocalSnap = TryCaptureSnapshot(_database);
-
-            //conflict! need to merge
-            //This includes that another device replaced our last upload without having seen it.
-            bool origFileChanged = false;
-            SaveDb _saveDb = null;
-            _saveDb = new SaveDb(_app, new ActionOnOperationFinished(_app,
-                (success, result, activity) =>
-                {
-                  if (!success)
-                  {
-                    EndSyncRunning();
-                    Finish(false, result);
-                  }
-                  else if (_saveDb.OrigFileChangedDuringSave)
-                  {
-                    origFileChanged = true;
-                  }
-                  else if (_saveDb.RemoteSaveException is Java.Lang.InterruptedException
-                           || _saveDb.RemoteSaveException is Java.IO.InterruptedIOException)
-                  {
-                    // Local cache persisted the merged DB cleanly, and uploading was interrupted.
-                    _app.MarkExternalSaveSucceeded(_database);
-                    OnInterrupted();
-                  }
-                  else if (_saveDb.RemoteSaveException != null)
-                  {
-                    // Local cache persisted the merged DB cleanly, but uploading to remote failed.
-                    LastSyncException = _saveDb.RemoteSaveException;
-                    _app.MarkExternalSaveSucceeded(_database);
-                    EndSyncRunning();
-                    Finish(false, ExceptionUtil.GetErrorMessage(_saveDb.RemoteSaveException), exception: _saveDb.RemoteSaveException);
-                  }
-                  else
-                  {
-                    SyncDiffSnapshot afterMergedSnap = TryCaptureSnapshot(_database);
-                    LastChangeSummary = TryComputeMergedSummary(beforeLocalSnap, beforeRemoteSnap, afterMergedSnap);
-                    UpdateObservedHashFromBase(cachingFileStorage, ioc);
-                    CompleteSyncSuccess();
-                    _app.MarkExternalSaveSucceeded(_database);
-                    Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
-                  }
-                }), _database, false, remoteData, new ModificationWatcher(_modificationWatcher, OnInterrupted));
-            _saveDb.SetStatusLogger(StatusLogger);
-            _saveDb.DoNotSetStatusLoggerMessage = true; //Keep "sync db" as main message
-            _saveDb.SyncInBackground = false;
-            //a synchronization merges without a question, so this returns when it has finished
-            _saveDb.Run();
-
-            if (_saveDb.WasInterrupted)
-            {
-              OnInterrupted();
-              return;
-            }
-
-            _database.UpdateGlobals();
-
-            _app.MarkAllGroupsAsDirty();
-
-            //in this thread, so that it can still be interrupted
-            if (origFileChanged)
+            ForgetAnswerIfAllIsReadable();
+            if (cachingFileStorage.HasLocalChanges(ioc) || _app.HasPendingOrFailedSave(ioc) || needsMerge)
             {
               ThrowIfInterrupted();
-              Retry(retriesLeft);
+              SyncDiffSnapshot beforeLocalSnap = TryCaptureSnapshot(_database);
+
+              //conflict! need to merge
+              //This includes that another device replaced our last upload without having seen it.
+              bool origFileChanged = false;
+              SaveDb _saveDb = null;
+              _saveDb = new SaveDb(_app, new ActionOnOperationFinished(_app,
+                  (success, result, activity) =>
+                  {
+                    if (!success)
+                    {
+                      EndSyncRunning();
+                      Finish(false, result);
+                    }
+                    else if (_saveDb.OrigFileChangedDuringSave)
+                    {
+                      origFileChanged = true;
+                    }
+                    else if (_saveDb.RemoteSaveException is Java.Lang.InterruptedException
+                             || _saveDb.RemoteSaveException is Java.IO.InterruptedIOException)
+                    {
+                      // Local cache persisted the merged DB cleanly, and uploading was interrupted.
+                      _app.MarkExternalSaveSucceeded(_database);
+                      OnInterrupted();
+                    }
+                    else if (_saveDb.RemoteSaveException != null)
+                    {
+                      // Local cache persisted the merged DB cleanly, but uploading to remote failed.
+                      LastSyncException = _saveDb.RemoteSaveException;
+                      _app.MarkExternalSaveSucceeded(_database);
+                      EndSyncRunning();
+                      Finish(false, ExceptionUtil.GetErrorMessage(_saveDb.RemoteSaveException), exception: _saveDb.RemoteSaveException);
+                    }
+                    else
+                    {
+                      SyncDiffSnapshot afterMergedSnap = TryCaptureSnapshot(_database);
+                      LastChangeSummary = TryComputeMergedSummary(beforeLocalSnap, beforeRemoteSnap, afterMergedSnap);
+                      UpdateObservedHashFromBase(cachingFileStorage, ioc);
+                      CompleteSyncSuccess();
+                      _app.MarkExternalSaveSucceeded(_database);
+                      Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
+                    }
+                  }), _database, false, remoteData, new ModificationWatcher(_modificationWatcher, OnInterrupted), preloadedRemoteDb);
+              _saveDb.SetStatusLogger(StatusLogger);
+              _saveDb.DoNotSetStatusLoggerMessage = true; //Keep "sync db" as main message
+              _saveDb.SyncInBackground = false;
+              //a synchronization merges without a question, so this returns when it has finished
+              _saveDb.Run();
+
+              if (_saveDb.WasInterrupted)
+              {
+                OnInterrupted();
+                return;
+              }
+
+              _database.UpdateGlobals();
+
+              _app.MarkAllGroupsAsDirty();
+
+              if (origFileChanged)
+              {
+                retryWithBackoff = true;
+              }
+            }
+            else
+            {
+              //only the remote file was modified -> adopt already-decrypted remote database.
+              SyncDiffSnapshot beforeLocalSnap = TryCaptureSnapshot(_database);
+              bool savedInTheMeantime = false;
+              bool closedInTheMeantime = false;
+              //Replace the cache and the open database together, but only if nothing was saved since we compared them
+              var watcher = new ModificationWatcher(_modificationWatcher, OnInterrupted, () =>
+              {
+                //loading would open it again without a password
+                closedInTheMeantime = !_app.OpenDatabases.Any(db => db.Ioc.IsSameFileAs(ioc));
+                if (closedInTheMeantime)
+                  throw new InvalidOperationException("The database was closed while it was loaded again.");
+                savedInTheMeantime = _app.HasPendingOrFailedSave(ioc)
+                    || !cachingFileStorage.SeedLocalCacheIfUnchanged(ioc, remoteBytes, baseVersionHash);
+                if (savedInTheMeantime)
+                  throw new InvalidOperationException("The database was saved while it was loaded again.");
+              });
+              var onFinished = new ActionOnOperationFinished(_app, (success, result, activity) =>
+              {
+                if (savedInTheMeantime)
+                  return;
+                if (!success)
+                {
+                  // A full lock can also occur right after SeedLocalCacheIfUnchanged; LoadDatabase
+                  // with ReplaceOpenDatabaseOnly refuses to re-add the closed database.
+                  closedInTheMeantime |= !_app.OpenDatabases.Any(db => db.Ioc.IsSameFileAs(ioc));
+                  EndSyncRunning();
+                  Finish(false, closedInTheMeantime ? "" : result);
+                }
+                else
+                {
+                  Database reloaded = _app.OpenDatabases.FirstOrDefault(db => db.Ioc.IsSameFileAs(ioc));
+                  if (reloaded != null)
+                  {
+                    reloaded.OtherVersion = _database.OtherVersion;
+                    var shadowResult = _database.RunReadOnlyShadowCheck(reloaded, ownKeyWinsTie: false);
+                    KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
+                    SyncDiffSnapshot afterReloadSnap = TryCaptureSnapshot(reloaded);
+                    LastChangeSummary = TryComputeSingleDirectionSummary(beforeLocalSnap, afterReloadSnap, SyncChangeDirection.Received);
+                  }
+
+                  UpdateObservedHashFromBase(cachingFileStorage, ioc);
+                  CompleteSyncSuccess(reloaded);
+
+                  new Handler(Looper.MainLooper).Post(() =>
+                              {
+                                (reloaded ?? _database).UpdateGlobals();
+
+                                _app.MarkAllGroupsAsDirty();
+                                Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
+                              });
+                }
+              });
+              //remoteData comes from the source file, so no further sync is required afterwards
+              var _loadDb = new LoadDb(_app, ioc,
+                  Task.FromResult(new PreloadedDatabaseData
+                  {
+                    Data = remoteData,
+                    RequiresSubsequentSync = false,
+                    PreloadedDatabase = preloadedRemoteDb,
+                    PreloadedFormat = _database.DatabaseFormat
+                  }),
+                  _database.KpDatabase.MasterKey, null, onFinished, true, false, watcher);
+              _loadDb.ReplaceOpenDatabaseOnly = true;
+              _loadDb.SetStatusLogger(StatusLogger);
+              _loadDb.DoNotSetStatusLoggerMessage = true; //Keep "sync db" as main message
+              _loadDb.Run();
+
+              //the open database is still the one with the new change, so merge it
+              if (savedInTheMeantime)
+              {
+                retryWithoutBackoff = true;
+              }
             }
           }
-          else
+          finally
           {
-            //only the remote file was modified -> reload database.
-            SyncDiffSnapshot beforeLocalSnap = TryCaptureSnapshot(_database);
-            bool savedInTheMeantime = false;
-            bool closedInTheMeantime = false;
-            //Replace the cache and the open database together, but only if nothing was saved since we compared them
-            var watcher = new ModificationWatcher(_modificationWatcher, OnInterrupted, () =>
+            if (preloadedRemoteDb != null
+                && !_app.OpenDatabases.Any(db => ReferenceEquals(db.KpDatabase, preloadedRemoteDb)))
             {
-              //loading would open it again without a password
-              closedInTheMeantime = !_app.OpenDatabases.Any(db => db.Ioc.IsSameFileAs(ioc));
-              if (closedInTheMeantime)
-                throw new InvalidOperationException("The database was closed while it was loaded again.");
-              savedInTheMeantime = _app.HasPendingOrFailedSave(ioc)
-                  || !cachingFileStorage.SeedLocalCacheIfUnchanged(ioc, remoteBytes, baseVersionHash);
-              if (savedInTheMeantime)
-                throw new InvalidOperationException("The database was saved while it was loaded again.");
-            });
-            var onFinished = new ActionOnOperationFinished(_app, (success, result, activity) =>
-            {
-              if (savedInTheMeantime)
-                return;
-              if (!success)
-              {
-                // A full lock can also occur right after SeedLocalCacheIfUnchanged; LoadDatabase
-                // with ReplaceOpenDatabaseOnly refuses to re-add the closed database.
-                closedInTheMeantime |= !_app.OpenDatabases.Any(db => db.Ioc.IsSameFileAs(ioc));
-                EndSyncRunning();
-                Finish(false, closedInTheMeantime ? "" : result);
-              }
-              else
-              {
-                Database reloaded = _app.OpenDatabases.FirstOrDefault(db => db.Ioc.IsSameFileAs(ioc));
-                if (reloaded != null)
-                {
-                  reloaded.OtherVersion = _database.OtherVersion;
-                  var shadowResult = _database.RunReadOnlyShadowCheck(reloaded, ownKeyWinsTie: false);
-                  KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
-                  SyncDiffSnapshot afterReloadSnap = TryCaptureSnapshot(reloaded);
-                  LastChangeSummary = TryComputeSingleDirectionSummary(beforeLocalSnap, afterReloadSnap, SyncChangeDirection.Received);
-                }
-
-                UpdateObservedHashFromBase(cachingFileStorage, ioc);
-                CompleteSyncSuccess(reloaded);
-
-                new Handler(Looper.MainLooper).Post(() =>
-                            {
-                              (reloaded ?? _database).UpdateGlobals();
-
-                              _app.MarkAllGroupsAsDirty();
-                              Finish(true, _app.GetResourceString(UiStringKey.SynchronizedDatabaseSuccessfully));
-                            });
-              }
-            });
-            //remoteData comes from the source file, so no further sync is required afterwards
-            var _loadDb = new LoadDb(_app, ioc,
-                Task.FromResult(new PreloadedDatabaseData { Data = remoteData, RequiresSubsequentSync = false }),
-                _database.KpDatabase.MasterKey, null, onFinished, true, false, watcher);
-            _loadDb.ReplaceOpenDatabaseOnly = true;
-            _loadDb.SetStatusLogger(StatusLogger);
-            _loadDb.DoNotSetStatusLoggerMessage = true; //Keep "sync db" as main message
-            _loadDb.Run();
-
-            //the open database is still the one with the new change, so merge it
-            if (savedInTheMeantime)
-            {
-              ThrowIfInterrupted();
-              Retry(retriesLeft, backoffBeforeRetry: false);
+              preloadedRemoteDb.Close();
             }
+            preloadedRemoteDb = null;
+          }
 
+          // Retry outside the finally block so the previous decrypted PwDatabase is closed
+          // before downloading and decrypting the fresher remote version.
+          if (retryWithBackoff)
+          {
+            ThrowIfInterrupted();
+            Retry(retriesLeft);
+          }
+          else if (retryWithoutBackoff)
+          {
+            ThrowIfInterrupted();
+            Retry(retriesLeft, backoffBeforeRetry: false);
           }
         }
         else

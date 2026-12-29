@@ -31,6 +31,8 @@ namespace keepass2android
           (fileExt.Equals("xml", StringComparison.OrdinalIgnoreCase) ? KdbxFormat.PlainXml : KdbxFormat.Default);
     }
 
+    public KdbxFormat Format => _format;
+
     public KdbxDatabaseFormat(KdbxFormat format)
     {
       _format = format;
