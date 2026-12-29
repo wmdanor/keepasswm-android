@@ -70,6 +70,7 @@
     <Compile Include="..\keepass2android-app\modern\Core\BrowseScrollState.cs" Link="Core\BrowseScrollState.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\RecycleBinHelper.cs" Link="Core\RecycleBinHelper.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\SyncStatusEvaluator.cs" Link="Core\SyncStatusEvaluator.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\SyncStatusTrackerStore.cs" Link="Core\SyncStatusTrackerStore.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\AutoSyncTriggerPolicy.cs" Link="Core\AutoSyncTriggerPolicy.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\ToolsGeneratorState.cs" Link="Core\ToolsGeneratorState.cs" />
   </ItemGroup>

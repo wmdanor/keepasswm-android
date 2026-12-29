@@ -481,7 +481,13 @@ namespace keepass2android
 
     public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion)
     {
+      return NeedsMergeWith(otherVersion, hasOwnVersion, out _);
+    }
+
+    public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion, out SyncDiffSnapshot remoteSnapshot)
+    {
       var other = OpenOtherVersion(otherVersion);
+      remoteSnapshot = other.CaptureSyncDiffSnapshot();
       if (other.MasterKey != MasterKey)
         return true;
       if (!hasOwnVersion)
@@ -537,18 +543,29 @@ namespace keepass2android
         Stream otherVersion,
         bool ownKeyWinsTie = false)
     {
+      return RunReadOnlyShadowCheck(otherVersion, ownKeyWinsTie, out _);
+    }
+
+    public KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheck(
+        Stream otherVersion,
+        bool ownKeyWinsTie,
+        out SyncDiffSnapshot? remoteSnapshot)
+    {
+      remoteSnapshot = null;
       if (otherVersion == null)
         return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
 
+      Database other;
       try
       {
-        OpenOtherVersion(otherVersion, ownKeyWinsTie);
+        other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
       }
       catch (InvalidCompositeKeyException)
       {
         return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
       }
 
+      remoteSnapshot = other.CaptureSyncDiffSnapshot();
       ReadOnlyShadowCheckCallCount++;
       return ShadowCheckProvider != null
           ? ShadowCheckProvider()

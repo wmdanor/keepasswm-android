@@ -288,5 +288,94 @@ namespace Kp2aModern.Tests
       });
       Assert.Equal(AutoSyncAction.StartBackgroundSync, disabledWithLocal.Action);
     }
+
+    [Fact]
+    public void SyncInBackgroundDisabled_SuppressesResumeAndNetworkRestoredWhileKeepingFailedSaveAndQuickUnlock()
+    {
+      var resume = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        SyncInBackgroundEnabled = false,
+        HasLocalChanges = true
+      });
+      Assert.Equal(AutoSyncAction.None, resume.Action);
+      Assert.False(resume.ShouldDeferUntilNetworkReturns);
+
+      var networkReturn = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.NetworkRestored,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        SyncInBackgroundEnabled = false,
+        HasDeferredOfflineSync = true,
+        LastSyncFailedDueToNetwork = true
+      });
+      Assert.Equal(AutoSyncAction.None, networkReturn.Action);
+
+      // Failed local cache save recovery still proceeds even when background sync is disabled.
+      var failedSave = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        SyncInBackgroundEnabled = false,
+        HasFailedSave = true
+      });
+      Assert.Equal(AutoSyncAction.RetryFailedSave, failedSave.Action);
+
+      // QuickUnlock has its own dedicated preference and still enforces Wi-Fi-only policy.
+      var quickUnlockWifiBlocked = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.QuickUnlock,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        SyncInBackgroundEnabled = false,
+        SyncAfterQuickUnlockEnabled = true,
+        WifiOnlyEnabled = true,
+        IsAllowedNetwork = false
+      });
+      Assert.Equal(AutoSyncAction.None, quickUnlockWifiBlocked.Action);
+      Assert.True(quickUnlockWifiBlocked.ShouldDeferUntilNetworkReturns);
+    }
+
+    [Fact]
+    public void UserActionErrors_SuppressAutomaticResumeAndNetworkRetries()
+    {
+      var authRefused = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        HasLocalChanges = true,
+        LastErrorKind = SyncErrorKind.SignInRefused,
+        LastSyncAttemptElapsedMs = 1_000,
+        NowElapsedMs = 60_000
+      });
+      Assert.Equal(AutoSyncAction.None, authRefused.Action);
+
+      var fileMissing = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.Resume,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        LastErrorKind = SyncErrorKind.ServerFileMissing,
+        LastSyncAttemptElapsedMs = 1_000,
+        NowElapsedMs = 60_000
+      });
+      Assert.Equal(AutoSyncAction.None, fileMissing.Action);
+
+      var unreachableNetworkReturn = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = AutoSyncTriggerReason.NetworkRestored,
+        IsDatabaseUnlocked = true,
+        IsCachedRemoteStorage = true,
+        LastErrorKind = SyncErrorKind.ServerUnreachable,
+        LastSyncAttemptElapsedMs = 1_000,
+        NowElapsedMs = 10_000
+      });
+      Assert.Equal(AutoSyncAction.StartBackgroundSync, unreachableNetworkReturn.Action);
+    }
   }
 }

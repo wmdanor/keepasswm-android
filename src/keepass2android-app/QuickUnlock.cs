@@ -470,11 +470,19 @@ namespace keepass2android
               GetString(Resource.String.SyncAfterQuickUnlock_key));
 
           bool hasPendingLocal = currentDb.SynchronizationPending;
-          if (!hasPendingLocal && currentDb.Ioc != null
-              && App.Kp2a.GetFileStorage(currentDb.Ioc) is keepass2android.Io.CachingFileStorage cachingStorage)
+          if (!hasPendingLocal && currentDb.Ioc != null)
           {
-            hasPendingLocal = cachingStorage.HasLocalChanges(currentDb.Ioc)
-                || cachingStorage.HasUnmergedCopies(currentDb.Ioc);
+            try
+            {
+              if (App.Kp2a.GetFileStorage(currentDb.Ioc) is keepass2android.Io.CachingFileStorage cachingStorage)
+              {
+                hasPendingLocal = cachingStorage.HasLocalChanges(currentDb.Ioc)
+                    || cachingStorage.HasUnmergedCopies(currentDb.Ioc);
+              }
+            }
+            catch
+            {
+            }
           }
 
           if (syncAfterQuickUnlock || hasPendingLocal)

@@ -43,6 +43,7 @@ namespace keepass2android.modern.Core
     public bool IsSyncing { get; init; }
     public bool IsCachedRemoteStorage { get; init; }
     public bool IsOfflineMode { get; init; }
+    public bool SyncInBackgroundEnabled { get; init; } = true;
     public bool WifiOnlyEnabled { get; init; }
     public bool IsAllowedNetwork { get; init; } = true;
     public bool HasNetworkConnectivity { get; init; } = true;
@@ -51,6 +52,7 @@ namespace keepass2android.modern.Core
     public bool HasPendingSync { get; init; }
     public bool HasDeferredOfflineSync { get; init; }
     public bool LastSyncFailedDueToNetwork { get; init; }
+    public SyncErrorKind LastErrorKind { get; init; } = SyncErrorKind.None;
     public bool SyncAfterQuickUnlockEnabled { get; init; } = true;
     public long? LastSyncAttemptElapsedMs { get; init; }
     public long NowElapsedMs { get; init; }
@@ -67,7 +69,8 @@ namespace keepass2android.modern.Core
   /// <summary>
   /// Pure, deterministic trigger policy for automatic unlock, resume, and network-return syncs.
   /// Enforces lock-state isolation, immediate recovery of pending local edits (bypassing cooldown),
-  /// debounced remote pulls on resume, Wi-Fi-only / offline-mode respect, and non-interruption of dialogs.
+  /// debounced remote pulls on resume, Wi-Fi-only / offline-mode / background-sync respect,
+  /// user-action error suppression (SignInRefused / ServerFileMissing), and non-interruption of dialogs.
   /// </summary>
   public static class AutoSyncTriggerPolicy
   {
@@ -105,6 +108,22 @@ namespace keepass2android.modern.Core
         return new AutoSyncTriggerDecision { Action = AutoSyncAction.None };
       }
 
+      // Respect explicit user opt-out of background sync on Resume and NetworkRestored
+      // (QuickUnlock has its own dedicated SyncAfterQuickUnlock preference).
+      if (!input.SyncInBackgroundEnabled && input.Reason != AutoSyncTriggerReason.QuickUnlock)
+      {
+        return new AutoSyncTriggerDecision { Action = AutoSyncAction.None };
+      }
+
+      // Do not loop automatic background retries after auth refusals (risking fail2ban/lockouts)
+      // or missing remote files (repeating restore prompts); wait for manual Sync or user fix.
+      bool lastErrorRequiresUserAction = input.LastErrorKind == SyncErrorKind.SignInRefused
+          || input.LastErrorKind == SyncErrorKind.ServerFileMissing;
+      if (lastErrorRequiresUserAction && input.Reason != AutoSyncTriggerReason.QuickUnlock)
+      {
+        return new AutoSyncTriggerDecision { Action = AutoSyncAction.None };
+      }
+
       // If connectivity or Wi-Fi policy currently blocks sync, defer cleanly so network return picks it up.
       if (!input.HasNetworkConnectivity || (input.WifiOnlyEnabled && !input.IsAllowedNetwork))
       {
@@ -127,11 +146,14 @@ namespace keepass2android.modern.Core
         return new AutoSyncTriggerDecision { Action = AutoSyncAction.None };
       }
 
+      bool lastSyncFailedDueToNetwork = input.LastSyncFailedDueToNetwork
+          || input.LastErrorKind == SyncErrorKind.ServerUnreachable;
+
       if (input.Reason == AutoSyncTriggerReason.NetworkRestored)
       {
         bool needsRecovery = hasPendingLocalWork
             || input.HasDeferredOfflineSync
-            || input.LastSyncFailedDueToNetwork;
+            || lastSyncFailedDueToNetwork;
         if (!needsRecovery)
         {
           return new AutoSyncTriggerDecision { Action = AutoSyncAction.None };

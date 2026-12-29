@@ -417,9 +417,10 @@ namespace keepass2android
           //remote file is modified
           byte[] remoteBytes = remoteData.ToArray();
           bool needsMerge;
+          SyncDiffSnapshot beforeRemoteSnap;
           try
           {
-            needsMerge = _database.NeedsMergeWith(new MemoryStream(remoteBytes), cachingFileStorage.HasOwnVersion(ioc));
+            needsMerge = _database.NeedsMergeWith(new MemoryStream(remoteBytes), cachingFileStorage.HasOwnVersion(ioc), out beforeRemoteSnap);
           }
           catch (InvalidCompositeKeyException)
           {
@@ -435,7 +436,6 @@ namespace keepass2android
           {
             ThrowIfInterrupted();
             SyncDiffSnapshot beforeLocalSnap = TryCaptureSnapshot(_database);
-            SyncDiffSnapshot beforeRemoteSnap = TryCaptureSnapshotFromBytes(_database, remoteBytes);
 
             //conflict! need to merge
             //This includes that another device replaced our last upload without having seen it.
@@ -596,9 +596,12 @@ namespace keepass2android
               return;
             }
             StatusLogger.UpdateSubMessage("");
-            var shadowResult = _database.RunReadOnlyShadowCheck(new MemoryStream(remoteBytes), ownKeyWinsTie: false);
+            var shadowResult = _database.RunReadOnlyShadowCheck(
+                new MemoryStream(remoteBytes),
+                ownKeyWinsTie: false,
+                out var beforeRemoteSnap);
             KeePassLib.KeepasswmCore.MergeShadowStatsService.Record(shadowResult);
-            SyncDiffSnapshot beforeRemoteSnap = TryCaptureSnapshotFromBytes(_database, remoteBytes);
+            beforeRemoteSnap ??= TryCaptureSnapshotFromBytes(_database, remoteBytes);
             SyncDiffSnapshot afterLocalSnap = TryCaptureSnapshot(_database);
             LastChangeSummary = TryComputeSingleDirectionSummary(beforeRemoteSnap, afterLocalSnap, SyncChangeDirection.Sent);
             UpdateObservedHashFromBase(cachingFileStorage, ioc);

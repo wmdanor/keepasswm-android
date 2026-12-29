@@ -1,0 +1,122 @@
+using System;
+using System.Collections.Generic;
+using keepass2android;
+using keepass2android.modern.Core;
+using Xunit;
+
+namespace Kp2aModern.Tests
+{
+  public sealed class SyncStatusTrackerStoreTests
+  {
+    private static SyncChangeSummary CreateSampleSummary()
+    {
+      return new SyncChangeSummary(
+          DateTimeOffset.UtcNow,
+          new List<SyncChangeItem>
+          {
+            new SyncChangeItem("e1", SyncChangeAction.Added, SyncChangeDirection.Received, isGroup: false, safeLabel: "Secret Bank Account")
+          });
+    }
+
+    [Fact]
+    public void ScrubSensitiveState_PreventsRacedInFlightSyncFromRepopulatingSensitiveFields()
+    {
+      var store = new SyncStatusTrackerStore();
+      string vaultUrl = "sftp://alice:s3cr3t@vault.example.test:2222/srv/vault.kdbx";
+
+      long syncStartToken = store.ReportSyncStarted(vaultUrl, nowElapsedMs: 1_000);
+      Assert.True(store.IsSyncing(vaultUrl));
+
+      // Vault locks/scrubs while sync is still in flight (then even if user re-unlocks before callback runs).
+      store.ScrubSensitiveState();
+
+      bool changed = store.ReportSyncFinished(
+          vaultUrl,
+          isWriteAllowed: () => true,
+          startScrubToken: syncStartToken,
+          success: true,
+          message: "Synchronized",
+          exception: null,
+          observedRemoteHash: "abc123remote",
+          remoteFileMissing: false,
+          changeSummary: CreateSampleSummary(),
+          nowLocal: DateTime.Now,
+          nowElapsedMs: 2_000);
+
+      Assert.True(changed); // IsSyncing cleared from true -> false
+      Assert.False(store.IsSyncing(vaultUrl));
+
+      SyncTrackerRecordSnapshot? snap = store.GetRecordSnapshot(vaultUrl);
+      Assert.NotNull(snap);
+      Assert.Null(snap!.LastChangeSummary);
+      Assert.Null(snap.ObservedServerHash);
+      Assert.False(snap.ObservedServerChanged);
+      Assert.Null(snap.LastMessage);
+    }
+
+    [Fact]
+    public void ScrubSensitiveState_PerDatabase_IsolatesOtherOpenDatabases()
+    {
+      var store = new SyncStatusTrackerStore();
+      string dbA = "sftp://host/dbA.kdbx";
+      string dbB = "sftp://host/dbB.kdbx";
+
+      long tokenA = store.ReportSyncStarted(dbA, 1_000);
+      long tokenB = store.ReportSyncStarted(dbB, 1_000);
+
+      // Closing dbA scrubs only dbA, not dbB.
+      store.ScrubSensitiveState(dbA);
+
+      store.ReportSyncFinished(dbA, () => true, tokenA, true, "Synced A", null, "hashA", false, CreateSampleSummary(), DateTime.Now, 2_000);
+      store.ReportSyncFinished(dbB, () => true, tokenB, true, "Synced B", null, "hashB", false, CreateSampleSummary(), DateTime.Now, 2_000);
+
+      SyncTrackerRecordSnapshot? snapA = store.GetRecordSnapshot(dbA);
+      SyncTrackerRecordSnapshot? snapB = store.GetRecordSnapshot(dbB);
+
+      Assert.NotNull(snapA);
+      Assert.Null(snapA!.LastChangeSummary);
+      Assert.Null(snapA.ObservedServerHash);
+      Assert.Null(snapA.LastMessage);
+
+      Assert.NotNull(snapB);
+      Assert.NotNull(snapB!.LastChangeSummary);
+      Assert.Equal("hashB", snapB.ObservedServerHash);
+      Assert.Equal("Synced B", snapB.LastMessage);
+    }
+
+    [Fact]
+    public void LockedOrClosedCallbacks_DropSensitiveWritesAndStillClearSyncingFlag()
+    {
+      var store = new SyncStatusTrackerStore();
+      string dbUrl = "sftp://user:pw@vault.example.test/db.kdbx";
+
+      store.ReportSyncStarted(dbUrl, 1_000);
+      Assert.True(store.IsSyncing(dbUrl));
+
+      // Vault is now locked/closed: none of the report methods may store sensitive fields.
+      store.ReportError(dbUrl, () => false, "Auth fail for sftp://user:pw@vault.example.test/db.kdbx", null, DateTime.Now);
+      store.ReportSynced(dbUrl, () => false, "Synced", "hash123", DateTime.Now, 2_000);
+      store.ReportOutOfSync(dbUrl, () => false, "Conflict", "hash456", observedServerChanged: true, DateTime.Now);
+      store.ReportPending(dbUrl, () => false, "Pending", DateTime.Now);
+      store.ReportSyncFinished(dbUrl, () => false, startScrubToken: null, true, "Done", null, "hash789", false, CreateSampleSummary(), DateTime.Now, 3_000);
+
+      Assert.False(store.IsSyncing(dbUrl));
+      SyncTrackerRecordSnapshot? snap = store.GetRecordSnapshot(dbUrl);
+      Assert.NotNull(snap);
+      Assert.Null(snap!.LastChangeSummary);
+      Assert.Null(snap.ObservedServerHash);
+      Assert.False(snap.ObservedServerChanged);
+      Assert.Null(snap.LastMessage);
+      Assert.Equal(SyncErrorKind.None, snap.ErrorKind);
+
+      // Static keys must be SHA-256 hashes, never raw remote URLs or credentials.
+      foreach (string storedKey in store.GetStoredKeysForTesting())
+      {
+        Assert.DoesNotContain("sftp://", storedKey, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("vault.example.test", storedKey, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("user:pw", storedKey, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(64, storedKey.Length);
+      }
+    }
+  }
+}

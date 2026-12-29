@@ -79,8 +79,9 @@ namespace keepass2android.database.edit
       if (binUuid == null || binUuid.Equals(PwUuid.Zero))
         return false;
 
+      var visited = new HashSet<PwGroup>();
       PwGroup current = group;
-      while (current != null)
+      while (current != null && visited.Add(current))
       {
         if (current.Uuid.Equals(binUuid))
           return true;
@@ -221,7 +222,8 @@ namespace keepass2android.database.edit
       allDatabasesToSave = null;
       error = null;
 
-      //check if we will run into problems. Then finish with error before we start doing anything.
+      //check if we will run into problems (including multi-group move cycles). Then finish with error before we start doing anything.
+      var plannedParents = new Dictionary<PwGroup, PwGroup>();
       foreach (var move in _elementMoves)
       {
         IStructureItem elementToMove = move.Key;
@@ -242,8 +244,27 @@ namespace keepass2android.database.edit
                 error = _app.GetResourceString(UiStringKey.CannotMoveGroupHere);
                 return false;
               }
+              plannedParents[group] = targetGroup;
             }
           }
+        }
+      }
+
+      foreach (var kv in plannedParents)
+      {
+        PwGroup movedGroup = kv.Key;
+        var visited = new HashSet<PwGroup> { movedGroup };
+        PwGroup current = kv.Value;
+        while (current != null)
+        {
+          if (!visited.Add(current))
+          {
+            error = _app.GetResourceString(UiStringKey.CannotMoveGroupHere);
+            return false;
+          }
+          current = plannedParents.TryGetValue(current, out PwGroup plannedParent)
+              ? plannedParent
+              : current.ParentGroup;
         }
       }
 

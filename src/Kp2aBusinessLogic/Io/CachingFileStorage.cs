@@ -511,7 +511,6 @@ namespace keepass2android.Io
         hashingRemoteStream.Close();
         hash = MemUtil.ByteArrayToHexString(hashingRemoteStream.Hash);
       }
-      LastObservedRemoteHash = hash;
       remoteData.Position = 0;
       return remoteData;
     }
@@ -585,7 +584,6 @@ namespace keepass2android.Io
 
       byte[] remoteBytes = data.ToArray();
       string remoteHash = MemUtil.ByteArrayToHexString(SHA256.HashData(remoteBytes));
-      LastObservedRemoteHash = remoteHash;
 
       lock (CacheLock)
       {
@@ -627,11 +625,6 @@ namespace keepass2android.Io
     /// or null if the remote write succeeded or failed due to a version conflict.
     /// </summary>
     public Exception LastRemoteSaveException { get; private set; }
-
-    /// <summary>
-    /// Latest SHA-256 hex hash observed on the remote server during this storage instance's operations.
-    /// </summary>
-    public string LastObservedRemoteHash { get; private set; }
 
     private string GetKnownRemoteVersion(IOConnectionInfo ioc)
     {
@@ -705,7 +698,6 @@ namespace keepass2android.Io
         remoteTrans.CommitWrite();
       }
       //success. Update base-version of cache. The local version may be a newer one which was saved in the meantime.
-      LastObservedRemoteHash = hash;
       lock (CacheLock)
         File.WriteAllText(BaseVersionFilePath(ioc), hash);
     }
@@ -991,8 +983,8 @@ namespace keepass2android.Io
 
     public bool TryGetVersionHashes(IOConnectionInfo ioc, out string localHash, out string baseHash)
     {
-      localHash = null;
-      baseHash = null;
+      localHash = string.Empty;
+      baseHash = string.Empty;
       if (ioc == null)
         return false;
 

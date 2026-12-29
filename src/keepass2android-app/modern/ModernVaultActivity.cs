@@ -1155,9 +1155,12 @@ namespace keepass2android.modern
       {
         RegisterNetworkCallback();
         TryTriggerAutoSync(AutoSyncTriggerReason.Resume);
-        if (App.Kp2a.OpenDatabases.Skip(1).Any() && !App.Kp2a.OfflineMode)
+        if (App.Kp2a.OpenDatabases.Skip(1).Any()
+            && !App.Kp2a.OfflineMode
+            && _activeVaultActionDialog?.IsShowing != true
+            && HasActiveNetworkConnectivity())
         {
-          new SyncUtil(this).TryStartPendingSyncs();
+          new SyncUtil(this).TryStartPendingSyncs(excludeDatabase: App.Kp2a.CurrentDb);
         }
       }
     }
@@ -1405,18 +1408,11 @@ namespace keepass2android.modern
       if (callback == null)
         return;
 
+      callback.MarkUnregistered();
       try
       {
         var cm = GetSystemService(ConnectivityService) as Android.Net.ConnectivityManager;
         cm?.UnregisterNetworkCallback(callback);
-      }
-      catch
-      {
-      }
-
-      try
-      {
-        callback.Dispose();
       }
       catch
       {
@@ -1493,22 +1489,36 @@ namespace keepass2android.modern
 
     private sealed class VaultNetworkCallback : Android.Net.ConnectivityManager.NetworkCallback
     {
-      private readonly ModernVaultActivity _activity;
+      private readonly WeakReference<ModernVaultActivity> _activityRef;
+      private volatile bool _unregistered;
 
-      public VaultNetworkCallback(ModernVaultActivity activity) => _activity = activity;
+      public VaultNetworkCallback(ModernVaultActivity activity)
+      {
+        _activityRef = new WeakReference<ModernVaultActivity>(activity);
+      }
+
+      public void MarkUnregistered()
+      {
+        _unregistered = true;
+      }
 
       public override void OnAvailable(Android.Net.Network network)
       {
         base.OnAvailable(network);
-        _activity.ScheduleNetworkRestoredSync();
+        if (!_unregistered && _activityRef.TryGetTarget(out var activity))
+        {
+          activity.ScheduleNetworkRestoredSync();
+        }
       }
 
       public override void OnCapabilitiesChanged(Android.Net.Network network, Android.Net.NetworkCapabilities networkCapabilities)
       {
         base.OnCapabilitiesChanged(network, networkCapabilities);
-        if (networkCapabilities.HasCapability(Android.Net.NetCapability.Internet))
+        if (!_unregistered
+            && networkCapabilities.HasCapability(Android.Net.NetCapability.Internet)
+            && _activityRef.TryGetTarget(out var activity))
         {
-          _activity.ScheduleNetworkRestoredSync();
+          activity.ScheduleNetworkRestoredSync();
         }
       }
     }
@@ -1576,6 +1586,7 @@ namespace keepass2android.modern
         IsSyncing = ModernSyncStatusTracker.IsSyncing(db),
         IsCachedRemoteStorage = isCachedRemoteStorage,
         IsOfflineMode = App.Kp2a.OfflineMode,
+        SyncInBackgroundEnabled = App.Kp2a.SyncInBackgroundPreference,
         WifiOnlyEnabled = wifiOnlyEnabled,
         IsAllowedNetwork = isAllowedNetwork,
         HasNetworkConnectivity = hasNetworkConnectivity,
@@ -1584,6 +1595,7 @@ namespace keepass2android.modern
         HasPendingSync = db.SynchronizationPending,
         HasDeferredOfflineSync = _hasDeferredOfflineSync,
         LastSyncFailedDueToNetwork = snapshot.ErrorKind == SyncErrorKind.ServerUnreachable,
+        LastErrorKind = snapshot.ErrorKind,
         LastSyncAttemptElapsedMs = ModernSyncStatusTracker.GetLastSyncAttemptElapsedMs(db),
         NowElapsedMs = SystemClock.ElapsedRealtime()
       });

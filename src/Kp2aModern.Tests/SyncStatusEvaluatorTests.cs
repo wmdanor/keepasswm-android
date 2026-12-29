@@ -197,6 +197,64 @@ namespace Kp2aModern.Tests
     }
 
     [Fact]
+    public void SanitizeStatusMessage_RedactsPrefixedSchemesSpaceCredentialsSpacePathsAndCapsLength()
+    {
+      // Prefixed scheme bypasses (dots/hyphens before scheme)
+      string prefixed = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error opening url.sftp://alice:s3cr3t@vault.example.test/db.kdbx and err-https://bob:pw99@cloud.example/dav/db.kdbx.");
+      Assert.DoesNotContain("s3cr3t", prefixed, StringComparison.Ordinal);
+      Assert.DoesNotContain("pw99", prefixed, StringComparison.Ordinal);
+      Assert.DoesNotContain("vault.example.test", prefixed, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("cloud.example", prefixed, StringComparison.OrdinalIgnoreCase);
+      Assert.EndsWith(".", prefixed);
+
+      // Space-containing credentials and space-containing vault filename
+      string spacedCreds = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Connect failed: sftp://alice:my secret pass@vault.example.test:2222/srv/My Vault.kdbx: timeout");
+      Assert.DoesNotContain("alice", spacedCreds, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("secret", spacedCreds, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("pass", spacedCreds, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("vault.example.test", spacedCreds, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("My Vault.kdbx", spacedCreds, StringComparison.OrdinalIgnoreCase);
+      Assert.Contains("timeout", spacedCreds, StringComparison.OrdinalIgnoreCase);
+
+      // Quoted URL with spaces (no .kdbx extension)
+      string quotedPath = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Cannot read 'https://user:pw@cloud.example/dav/My Shared Folder/vault': 403");
+      Assert.DoesNotContain("cloud.example", quotedPath, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("My Shared Folder", quotedPath, StringComparison.OrdinalIgnoreCase);
+      Assert.Contains("'[remote location]'", quotedPath, StringComparison.Ordinal);
+
+      // Bare user:pass@host without scheme
+      string bareCreds = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed for alice:topSecret123@vault.example.test:22");
+      Assert.DoesNotContain("topSecret123", bareCreds, StringComparison.Ordinal);
+      Assert.DoesNotContain("vault.example.test", bareCreds, StringComparison.OrdinalIgnoreCase);
+      Assert.Contains("[remote location]", bareCreds, StringComparison.Ordinal);
+
+      // Unbounded long exception text is capped at MaxStatusMessageRunes after redaction
+      string huge = "Error " + new string('x', 600) + " sftp://u:p@secret.example/v.kdbx";
+      string capped = SyncStatusEvaluator.SanitizeStatusMessage(huge);
+      Assert.True(capped.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+      Assert.EndsWith("\u2026", capped);
+      Assert.DoesNotContain("secret.example", capped, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ClassifyError_WalksAggregateExceptionInnerExceptions()
+    {
+      var agg = new AggregateException(
+          new InvalidOperationException("generic wrapper"),
+          new Exception("Permission denied (publickey)"));
+      Assert.Equal(SyncErrorKind.SignInRefused, SyncStatusEvaluator.ClassifyError(agg));
+
+      var aggMissing = new AggregateException(
+          new InvalidOperationException("outer"),
+          new Exception("SFTP error 2: No such file or directory"));
+      Assert.Equal(SyncErrorKind.ServerFileMissing, SyncStatusEvaluator.ClassifyError(aggMissing));
+    }
+
+    [Fact]
     public void SyncDiffEngine_ComputesSingleDirectionAndMergedSummariesWithDesktopParity()
     {
       DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1700001000L);

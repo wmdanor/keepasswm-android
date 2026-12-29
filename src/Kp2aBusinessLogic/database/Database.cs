@@ -360,9 +360,23 @@ namespace keepass2android
     /// <param name="hasOwnVersion">True if this device wrote a version which the other one may not contain</param>
     public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion)
     {
-      PwDatabase other = OpenOtherVersion(otherVersion);
-      return other.MasterKey != KpDatabase.MasterKey
-             || (hasOwnVersion && !DatabaseComparison.ContainsAllChanges(other, KpDatabase));
+      return NeedsMergeWith(otherVersion, hasOwnVersion, out _);
+    }
+
+    public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion, out SyncDiffSnapshot remoteSnapshot)
+    {
+      PwDatabase? other = null;
+      try
+      {
+        other = OpenOtherVersion(otherVersion);
+        remoteSnapshot = CaptureSyncDiffSnapshot(other);
+        return other.MasterKey != KpDatabase.MasterKey
+               || (hasOwnVersion && !DatabaseComparison.ContainsAllChanges(other, KpDatabase));
+      }
+      finally
+      {
+        other?.Close();
+      }
     }
 
     /// <summary>
@@ -488,6 +502,15 @@ namespace keepass2android
         Stream otherVersion,
         bool ownKeyWinsTie = false)
     {
+      return RunReadOnlyShadowCheck(otherVersion, ownKeyWinsTie, out _);
+    }
+
+    public KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheck(
+        Stream otherVersion,
+        bool ownKeyWinsTie,
+        out SyncDiffSnapshot? remoteSnapshot)
+    {
+      remoteSnapshot = null;
       if (otherVersion == null)
         return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
 
@@ -540,6 +563,7 @@ namespace keepass2android
           return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
         }
 
+        remoteSnapshot = CaptureSyncDiffSnapshot(remoteClone);
         return RunReadOnlyShadowCheckOnClones(localClone, remoteClone, ownKeyWinsTie);
       }
       catch (Exception)
@@ -734,6 +758,14 @@ namespace keepass2android
       }
       try
       {
+        object? editLock = _app?.LiveDatabaseEditLock;
+        if (editLock != null)
+        {
+          lock (editLock)
+          {
+            return CaptureSyncDiffSnapshot(KpDatabase);
+          }
+        }
         return CaptureSyncDiffSnapshot(KpDatabase);
       }
       finally
@@ -752,8 +784,16 @@ namespace keepass2android
       if (otherVersion == null)
         return SyncDiffSnapshot.Empty;
 
-      PwDatabase other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
-      return CaptureSyncDiffSnapshot(other);
+      PwDatabase? other = null;
+      try
+      {
+        other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+        return CaptureSyncDiffSnapshot(other);
+      }
+      finally
+      {
+        other?.Close();
+      }
     }
 
     public static SyncDiffSnapshot CaptureSyncDiffSnapshot(PwDatabase? pwDb)

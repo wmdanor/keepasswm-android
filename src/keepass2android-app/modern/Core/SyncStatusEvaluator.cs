@@ -22,6 +22,7 @@ using System.IO;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace keepass2android.modern.Core
 {
@@ -82,22 +83,29 @@ namespace keepass2android.modern.Core
   /// </summary>
   public static class SyncStatusEvaluator
   {
-    private static readonly HashSet<string> RedactedUrlSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-      "sftp",
-      "ssh",
-      "ftp",
-      "ftps",
-      "smb",
-      "webdav",
-      "webdavs",
-      "dav",
-      "davs",
-      "http",
-      "https",
-      "file",
-      "content"
-    };
+    public const int MaxStatusMessageRunes = 300;
+    private const string RedactedPlaceholder = "[remote location]";
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
+    // Matches quoted URLs ("scheme://..." or 'scheme://...') including spaces inside paths/credentials.
+    private static readonly Regex QuotedUrlRegex = new Regex(
+        "\"[A-Za-z][A-Za-z0-9+.-]*://[^\"\\r\\n]*\"|'[A-Za-z][A-Za-z0-9+.-]*://[^'\\r\\n]*'",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    // Matches any scheme:// URL (including prefixed schemes such as url.sftp:// or err-https://),
+    // optional space-containing userinfo before '@' (RFC 3986 userinfo never contains '/'),
+    // and optional space-containing vault filenames ending in a KeePass extension.
+    private static readonly Regex UnquotedUrlRegex = new Regex(
+        "[A-Za-z][A-Za-z0-9+.-]*://(?:[^/\\r\\n\"'<>()\\[\\]{},;@]{1,128}@)?[^\\s\"'<>()\\[\\]{},;]*(?:(?: [^\\s\"'<>()\\[\\]{},;:/]+){1,6}\\.(?:kdbx|kdb|keyx|key)(?![A-Za-z0-9]))?",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    // Defense-in-depth: redacts bare user:password@host[:port][/path] fragments without a scheme.
+    private static readonly Regex BareCredentialRegex = new Regex(
+        "[^\\s\"'<>()\\[\\]{},;@:]+:[^\\s\"'<>()\\[\\]{},;@]+@[^\\s\"'<>()\\[\\]{},;]+",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
 
     public static SyncStatusEvaluation Evaluate(SyncStatusInput input)
     {
@@ -216,8 +224,9 @@ namespace keepass2android.modern.Core
     }
 
     /// <summary>
-    /// Strips control/bidi characters and redacts any raw storage URLs (such as <c>sftp://</c>)
-    /// so sync status dialogs stay strictly plain text and never expose remote URLs or credentials.
+    /// Strips control/bidi characters, redacts raw storage URLs and embedded credentials
+    /// (including space-containing credentials/paths and prefixed schemes), and caps message
+    /// length so sync status dialogs stay strictly plain text and never expose remote secrets.
     /// </summary>
     public static string SanitizeStatusMessage(string? message)
     {
@@ -253,67 +262,51 @@ namespace keepass2android.modern.Core
       if (string.IsNullOrEmpty(cleaned))
         return string.Empty;
 
-      string[] tokens = cleaned.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-      var outTokens = new List<string>(tokens.Length);
-      foreach (string token in tokens)
+      string redacted;
+      try
       {
-        outTokens.Add(RedactUrlToken(token));
+        redacted = QuotedUrlRegex.Replace(cleaned, match =>
+        {
+          char quote = match.Value[0];
+          return $"{quote}{RedactedPlaceholder}{quote}";
+        });
+        redacted = UnquotedUrlRegex.Replace(redacted, RedactPreservingTrailingPunctuation);
+        redacted = BareCredentialRegex.Replace(redacted, RedactPreservingTrailingPunctuation);
+      }
+      catch (RegexMatchTimeoutException)
+      {
+        // Fail closed if an adversarial exception string triggers regex timeout.
+        return RedactedPlaceholder;
       }
 
-      return string.Join(' ', outTokens);
+      return TruncateRunes(redacted, MaxStatusMessageRunes);
     }
 
-    private static string RedactUrlToken(string token)
+    private static string RedactPreservingTrailingPunctuation(Match match)
     {
-      int sepIdx = token.IndexOf("://", StringComparison.Ordinal);
-      if (sepIdx <= 0)
-        return token;
-
-      int schemeStart = sepIdx;
-      while (schemeStart > 0 && IsUriSchemeChar(token[schemeStart - 1]))
-        schemeStart--;
-
-      int end = token.Length - 1;
-      while (end >= sepIdx + 3 && IsWrapperPunctuation(token[end]))
+      string value = match.Value;
+      int end = value.Length;
+      while (end > 0 && (value[end - 1] == '.' || value[end - 1] == ':'))
         end--;
-
-      if (schemeStart >= sepIdx)
-        return token;
-
-      string schemeCandidate = token.Substring(schemeStart, sepIdx - schemeStart);
-      string core = token.Substring(schemeStart, end - schemeStart + 1);
-      bool shouldRedact = false;
-
-      if (Uri.TryCreate(core, UriKind.Absolute, out Uri? parsedUri)
-          && RedactedUrlSchemes.Contains(parsedUri.Scheme))
-      {
-        shouldRedact = true;
-      }
-      else if (RedactedUrlSchemes.Contains(schemeCandidate))
-      {
-        shouldRedact = true;
-      }
-
-      if (!shouldRedact)
-        return token;
-
-      string prefix = token.Substring(0, schemeStart);
-      string suffix = token.Substring(end + 1);
-      return $"{prefix}[remote location]{suffix}";
+      string trailing = end < value.Length ? value.Substring(end) : string.Empty;
+      return RedactedPlaceholder + trailing;
     }
 
-    private static bool IsUriSchemeChar(char c)
+    private static string TruncateRunes(string text, int maxRunes)
     {
-      return (c >= 'a' && c <= 'z')
-          || (c >= 'A' && c <= 'Z')
-          || (c >= '0' && c <= '9')
-          || c == '+' || c == '-' || c == '.';
-    }
-
-    private static bool IsWrapperPunctuation(char c)
-    {
-      return c == '(' || c == ')' || c == '[' || c == ']' || c == '<' || c == '>'
-          || c == '"' || c == '\'' || c == ',' || c == ';' || c == '.' || c == ':';
+      int count = 0;
+      var sb = new StringBuilder(Math.Min(text.Length, maxRunes + 2));
+      foreach (Rune rune in text.EnumerateRunes())
+      {
+        if (count >= maxRunes)
+        {
+          sb.Append('\u2026');
+          return sb.ToString();
+        }
+        sb.Append(rune.ToString());
+        count++;
+      }
+      return text;
     }
 
     private static SyncErrorKind ClassifyExceptionChain(Exception root)
@@ -413,13 +406,32 @@ namespace keepass2android.modern.Core
       if (!string.IsNullOrWhiteSpace(message))
         parts.Add(message);
 
-      var seen = new HashSet<Exception>();
-      Exception? cur = ex;
-      while (cur != null && seen.Add(cur))
+      if (ex != null)
       {
-        if (!string.IsNullOrWhiteSpace(cur.Message))
-          parts.Add(cur.Message);
-        cur = cur.InnerException;
+        var seen = new HashSet<Exception>();
+        var stack = new Stack<Exception>();
+        stack.Push(ex);
+        while (stack.Count > 0)
+        {
+          Exception cur = stack.Pop();
+          if (!seen.Add(cur))
+            continue;
+          if (!string.IsNullOrWhiteSpace(cur.Message))
+            parts.Add(cur.Message);
+
+          if (cur is AggregateException agg)
+          {
+            for (int i = agg.InnerExceptions.Count - 1; i >= 0; i--)
+            {
+              if (agg.InnerExceptions[i] != null)
+                stack.Push(agg.InnerExceptions[i]);
+            }
+          }
+          else if (cur.InnerException != null)
+          {
+            stack.Push(cur.InnerException);
+          }
+        }
       }
 
       return string.Join(" | ", parts);
