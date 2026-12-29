@@ -1152,9 +1152,28 @@ namespace keepass2android.modern
       var prefs = PreferenceManager.GetDefaultSharedPreferences(this);
       bool maskPassDefault = prefs?.GetBoolean(GetString(Resource.String.maskpass_key), Resources!.GetBoolean(Resource.Boolean.maskpass_default)) ?? true;
 
+      string? activeTemplateName = null;
+      if (!string.IsNullOrEmpty(_activeBuiltInTemplateId))
+      {
+        activeTemplateName = ModernTemplateSchema.FindBuiltInById(_activeBuiltInTemplateId)?.Name;
+      }
+      else if (!_activeTemplateUuid.Equals(PwUuid.Zero)
+          && App.Kp2a.CurrentDb != null
+          && App.Kp2a.CurrentDb.EntriesById.TryGetValue(_activeTemplateUuid, out var activeTmpl)
+          && activeTmpl != null)
+      {
+        activeTemplateName = activeTmpl.Strings.ReadSafe(PwDefs.TitleField);
+      }
+      bool isCardTemplateContext = DateFieldUtils.IsCardTemplateContext(
+          activeTemplateName,
+          schema.Select(x => x.Key).Concat(_draftStrings.Keys));
+
       foreach (var f in schema)
       {
-        if (f.Key == PwDefs.TitleField || f.Key == PwDefs.NotesField || f.Key.StartsWith("@", StringComparison.Ordinal))
+        if (f.Key == PwDefs.TitleField || f.Key == PwDefs.NotesField)
+          continue;
+        if (f.Key.StartsWith("@", StringComparison.Ordinal)
+            && !(f.Key == ModernTemplateSchema.SpecialExpDateKey && (_draftStrings.ContainsKey(f.Key) || isCardTemplateContext)))
           continue;
 
         if (f.FieldType == ModernFieldType.Divider)
@@ -1173,6 +1192,9 @@ namespace keepass2android.modern
         string displayLabel = (isSshKey && f.Key == PwDefs.PasswordField)
             ? GetString(Resource.String.modern_ssh_passphrase_optional)
             : (string.IsNullOrWhiteSpace(f.Label) ? f.Key : f.Label);
+        ModernFieldType effectiveFieldType = isProtected
+            ? f.FieldType
+            : DateFieldUtils.ResolveEffectiveDateFieldType(f.FieldType, f.Key, displayLabel, initialVal, isCardTemplateContext);
 
         var lbl = new TextView(this) { Text = displayLabel, TextSize = 12f };
         lbl.SetTypeface(null, TypefaceStyle.Bold);
@@ -1183,14 +1205,14 @@ namespace keepass2android.modern
           BottomMargin = Dp(4)
         });
 
-        if ((f.FieldType == ModernFieldType.YearMonth || f.FieldType == ModernFieldType.Date) && !isProtected)
+        if ((effectiveFieldType == ModernFieldType.YearMonth || effectiveFieldType == ModernFieldType.Date) && !isProtected)
         {
           bool hasOriginal = _draftStrings.ContainsKey(f.Key);
           var binding = new PrimaryFieldBinding
           {
             Key = f.Key,
             Label = displayLabel,
-            FieldType = f.FieldType,
+            FieldType = effectiveFieldType,
             IsProtected = false,
             Input = null,
             OriginalRawValue = hasOriginal ? initialVal : null,
@@ -1202,7 +1224,7 @@ namespace keepass2android.modern
           row.SetGravity(GravityFlags.CenterVertical);
 
           var valueBtn = ModernUiWidgets.CreateInputBox(this, string.Empty,
-              GetString(f.FieldType == ModernFieldType.YearMonth
+              GetString(effectiveFieldType == ModernFieldType.YearMonth
                   ? Resource.String.modern_year_month_select_hint
                   : Resource.String.modern_date_select_hint),
               textSizeSp: 14f);
@@ -1234,7 +1256,7 @@ namespace keepass2android.modern
               return;
             }
 
-            if (f.FieldType == ModernFieldType.YearMonth)
+            if (effectiveFieldType == ModernFieldType.YearMonth)
             {
               YearMonth? parsed = DateFieldUtils.ParseLegacyYearMonth(raw);
               if (parsed.HasValue)
@@ -1266,7 +1288,7 @@ namespace keepass2android.modern
 
           void OpenPicker()
           {
-            if (f.FieldType == ModernFieldType.YearMonth)
+            if (effectiveFieldType == ModernFieldType.YearMonth)
             {
               ShowYearMonthPickerDialog(displayLabel, binding.CurrentRawValue,
                   onPicked: ym =>
@@ -2002,6 +2024,11 @@ namespace keepass2android.modern
       var resolvedPrimaryValues = new Dictionary<string, string>(StringComparer.Ordinal);
       foreach (var b in _primaryBindings)
       {
+        if (b.IsProtected)
+        {
+          resolvedPrimaryValues[b.Key] = b.GetRawValue();
+          continue;
+        }
         if (!DateFieldUtils.TryResolveFieldValueForSave(
                 b.FieldType,
                 b.GetRawValue(),
@@ -2234,8 +2261,15 @@ namespace keepass2android.modern
           _ => b.IsProtected
         };
 
-        if (PwDefs.IsStandardField(b.Key) || !string.IsNullOrEmpty(val) || _activeTemplateSchema != null)
+        if (b.Key == ModernTemplateSchema.SpecialExpDateKey)
+        {
+          if (!string.IsNullOrEmpty(val))
+            entry.Strings.Set(b.Key, new ProtectedString(prot, val));
+        }
+        else if (PwDefs.IsStandardField(b.Key) || !string.IsNullOrEmpty(val) || _activeTemplateSchema != null)
+        {
           entry.Strings.Set(b.Key, new ProtectedString(prot, val));
+        }
       }
 
       // Preserve standard login UserName/Password/URL placeholders when empty if standard login

@@ -341,7 +341,7 @@ namespace keepass2android
       var newDb = new Database(new DrawableFactory(), this);
       if (preloadedDatabase != null)
       {
-        newDb.LoadPreloadedData(this, ioConnectionInfo, preloadedDatabase, statusLogger, databaseFormat);
+        newDb.LoadPreloadedData(this, ioConnectionInfo, preloadedDatabase, compositeKey, statusLogger, databaseFormat);
       }
       else
       {

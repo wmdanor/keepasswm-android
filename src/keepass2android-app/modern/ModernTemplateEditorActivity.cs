@@ -58,15 +58,15 @@ namespace keepass2android.modern
       ModernFieldType.YearMonth
     };
 
-    private static readonly string[] TypeDisplayLabels =
+    private string[] GetTypeDisplayLabels() => new[]
     {
       "Text",
       "Protected",
       "Multiline",
       "Protected Multiline",
       "URL",
-      "Date (YYYY-MM-DD)",
-      "Card Expiry (MM/YY)"
+      GetString(Resource.String.modern_field_type_date),
+      GetString(Resource.String.modern_field_type_year_month)
     };
 
     private ActivityDesign _activityDesign;
@@ -428,7 +428,7 @@ namespace keepass2android.modern
 
           var spinner = new Spinner(this);
           int typeIdx = Array.IndexOf(SelectableTypes, rowModel.Field.FieldType);
-          ModernUiWidgets.StyleSpinner(this, spinner, TypeDisplayLabels, typeIdx >= 0 ? typeIdx : 0);
+          ModernUiWidgets.StyleSpinner(this, spinner, GetTypeDisplayLabels(), typeIdx >= 0 ? typeIdx : 0);
           rowModel.TypeSpinner = spinner;
           subRow.AddView(spinner, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
 

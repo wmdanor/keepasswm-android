@@ -58,8 +58,6 @@ namespace keepass2android.modern.Core
 
     public static bool IsYearInBounds(int year) => year >= MinYear && year <= MaxYear;
 
-    private static bool IsAsciiDigit(char ch) => ch >= '0' && ch <= '9';
-
     private static bool IsAsciiDigits(ReadOnlySpan<char> span)
     {
       if (span.IsEmpty)
@@ -67,7 +65,7 @@ namespace keepass2android.modern.Core
 
       for (int i = 0; i < span.Length; i++)
       {
-        if (!IsAsciiDigit(span[i]))
+        if (!char.IsAsciiDigit(span[i]))
           return false;
       }
       return true;
@@ -199,6 +197,10 @@ namespace keepass2android.modern.Core
       // 1. Canonical "YYYY-MM" or "YYYY/MM"
       if (span.Length == 7 && (span[4] == '-' || span[4] == '/'))
         return MakeValidatedYearMonth(span.Slice(0, 4), span.Slice(5, 2));
+
+      // 1b. Unambiguous 6-digit compact "YYYYMM" (e.g. 1Password / KDBX import "202905")
+      if (span.Length == 6 && IsAsciiDigits(span))
+        return MakeValidatedYearMonth(span.Slice(0, 4), span.Slice(4, 2));
 
       // 2. Legacy card expiry "MM/YY" or "MM-YY" (00..99 -> 2000..2099)
       if (span.Length == 5 && (span[2] == '/' || span[2] == '-'))
@@ -373,6 +375,8 @@ namespace keepass2android.modern.Core
           return false;
 
         return text.Contains("expir", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("exp_date", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("expdate", StringComparison.OrdinalIgnoreCase)
             || text.Contains("valid thru", StringComparison.OrdinalIgnoreCase)
             || text.Contains("valid through", StringComparison.OrdinalIgnoreCase)
             || text.Contains("valid until", StringComparison.OrdinalIgnoreCase)
@@ -380,6 +384,130 @@ namespace keepass2android.modern.Core
       }
 
       return IsExpiryLike(key) || IsExpiryLike(label);
+    }
+
+    /// <summary>
+    /// Returns true when the template name or field keys indicate a payment/credit/debit card
+    /// entry (and NOT an ID card, passport, driver's license, or membership document).
+    /// </summary>
+    public static bool IsCardTemplateContext(string? templateName, System.Collections.Generic.IEnumerable<string>? fieldKeys)
+    {
+      if (fieldKeys != null)
+      {
+        foreach (string key in fieldKeys)
+        {
+          if (string.IsNullOrWhiteSpace(key))
+            continue;
+          string trimmed = key.Trim();
+          if (string.Equals(trimmed, "CVV", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(trimmed, "CVC", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(trimmed, "Card Number", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(trimmed, "Cardholder", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(trimmed, "Card holder", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(trimmed, "Cardholder Name", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(trimmed, "Verification Number", StringComparison.OrdinalIgnoreCase))
+          {
+            return true;
+          }
+        }
+      }
+
+      if (!string.IsNullOrWhiteSpace(templateName))
+      {
+        string name = templateName.Trim();
+        bool mentionsCard = name.Contains("card", StringComparison.OrdinalIgnoreCase);
+        bool isIdentityOrDocumentCard =
+            name.Contains("id card", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("identity", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("passport", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("driver", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("license", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("licence", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("membership", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("library", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("insurance", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("medical", StringComparison.OrdinalIgnoreCase);
+        if (mentionsCard && !isIdentityOrDocumentCard)
+          return true;
+      }
+
+      return false;
+    }
+
+    /// <summary>
+    /// Returns true when a field key or label represents a card expiry or card valid-from field
+    /// (excluding genuine full-date document fields like Date of Birth or ID/Passport Expiration).
+    /// </summary>
+    public static bool IsCardYearMonthFieldSemantic(string? key, string? label = null)
+    {
+      static bool IsFullDateDocumentField(string? text)
+      {
+        if (string.IsNullOrEmpty(text))
+          return false;
+
+        return text.Contains("birth", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("passport", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("license", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("licence", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("id expir", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("id issue", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("issue date", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("issued", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("join", StringComparison.OrdinalIgnoreCase);
+      }
+
+      if (IsFullDateDocumentField(key) || IsFullDateDocumentField(label))
+        return false;
+
+      if (IsExpiryFieldSemantic(key, label))
+        return true;
+
+      static bool IsCardStartLike(string? text)
+      {
+        if (string.IsNullOrEmpty(text))
+          return false;
+
+        return text.Contains("valid from", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("valid_from", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("validfrom", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("start date", StringComparison.OrdinalIgnoreCase);
+      }
+
+      return IsCardStartLike(key) || IsCardStartLike(label);
+    }
+
+    /// <summary>
+    /// Resolves the effective field type for a <c>Date</c> field on legacy/imported vaults:
+    /// upgrades <see cref="ModernFieldType.Date"/> to <see cref="ModernFieldType.YearMonth"/> when
+    /// (a) the stored non-empty value strictly parses as <see cref="YearMonth"/> (e.g. <c>202905</c>,
+    /// <c>2029-05</c>, <c>05/29</c>, <c>05/2029</c>) and NOT as a full <c>YYYY-MM-DD</c> date, OR
+    /// (b) the field is a card expiry/valid-from field on a payment-card template (without a full date stored).
+    /// Genuine full dates (e.g. <c>Date of Birth</c>, <c>ID Expiration Date</c>, <c>Passport Expiration Date</c>)
+    /// remain <see cref="ModernFieldType.Date"/>.
+    /// </summary>
+    public static ModernFieldType ResolveEffectiveDateFieldType(
+        ModernFieldType declaredType,
+        string? key,
+        string? label,
+        string? rawValue,
+        bool isCardTemplateContext)
+    {
+      if (declaredType != ModernFieldType.Date)
+        return declaredType;
+
+      // Never downgrade an existing full calendar date (YYYY-MM-DD) to YearMonth
+      if (!string.IsNullOrWhiteSpace(rawValue) && ParseLegacyDate(rawValue).HasValue)
+        return ModernFieldType.Date;
+
+      // Stored non-empty value strictly parses as YearMonth (e.g. 202905, 2029-05, 05/29, 05/2029)
+      if (!string.IsNullOrWhiteSpace(rawValue) && ParseLegacyYearMonth(rawValue).HasValue)
+        return ModernFieldType.YearMonth;
+
+      // Imported credit/payment card template where legacy _etm_type_* was "Date" / "Date Time"
+      if (isCardTemplateContext && IsCardYearMonthFieldSemantic(key, label))
+        return ModernFieldType.YearMonth;
+
+      return ModernFieldType.Date;
     }
 
     /// <summary>
@@ -405,12 +533,13 @@ namespace keepass2android.modern.Core
         bool wasEdited,
         string fieldLabel,
         out string normalizedValue,
-        out string? error)
+        out string? error,
+        bool isProtected = false)
     {
       string raw = rawValue ?? string.Empty;
       error = null;
 
-      if (fieldType != ModernFieldType.Date && fieldType != ModernFieldType.YearMonth)
+      if (isProtected || (fieldType != ModernFieldType.Date && fieldType != ModernFieldType.YearMonth))
       {
         normalizedValue = raw;
         return true;

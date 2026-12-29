@@ -220,10 +220,14 @@ namespace keepass2android
     /// <see cref="NeedsMergeWith"/> during a fast-forward sync pull) without running KDF decryption
     /// a second time. Mirrors <see cref="LoadData"/> post-load initialization.
     /// </summary>
-    public void LoadPreloadedData(IKp2aApp app, IOConnectionInfo iocInfo, PwDatabase preloadedDatabase, IKp2aStatusLogger status, IDatabaseFormat databaseFormat)
+    public void LoadPreloadedData(IKp2aApp app, IOConnectionInfo iocInfo, PwDatabase preloadedDatabase, CompositeKey compositeKey, IKp2aStatusLogger status, IDatabaseFormat databaseFormat)
     {
       if (preloadedDatabase == null)
         throw new ArgumentNullException(nameof(preloadedDatabase));
+      if (!preloadedDatabase.IsOpen || preloadedDatabase.RootGroup == null)
+        throw new InvalidOperationException("Preloaded database is not open.");
+      if (compositeKey != null && !ReferenceEquals(preloadedDatabase.MasterKey, compositeKey))
+        throw new InvalidOperationException("Preloaded database master key does not match requested key.");
 
       IFileStorage fileStorage = _app.GetFileStorage(iocInfo);
       Kp2aLog.Log("LoadPreloadedData: GetCurrentFileVersion");

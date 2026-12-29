@@ -925,11 +925,16 @@ namespace keepass2android.modern.Core
     public static List<ModernEntryFieldItem> ResolveEntryFields(
         IReadOnlyDictionary<string, ModernStringValue> entryAttributes,
         IReadOnlyList<ModernTemplateField>? templateSchema,
-        string? customFieldOrderJson)
+        string? customFieldOrderJson,
+        string? templateName = null)
     {
       var items = new List<ModernEntryFieldItem>();
       var usedKeys = new HashSet<string>(StringComparer.Ordinal);
       bool hasSchema = templateSchema != null && templateSchema.Count > 0;
+      var contextKeys = hasSchema
+          ? templateSchema!.Select(f => f.Key).Concat(entryAttributes.Keys)
+          : entryAttributes.Keys;
+      bool isCardTemplateContext = DateFieldUtils.IsCardTemplateContext(templateName, contextKeys);
 
       // Always keep Title first
       entryAttributes.TryGetValue(TitleKey, out var titleVal);
@@ -971,13 +976,17 @@ namespace keepass2android.modern.Core
             continue;
           }
 
-          if (IsSpecialTemplateFieldKey(sf.Key))
-            continue; // Handled via dedicated entry properties (Tags, OverrideUrl, ExpiryTime)
+          if (IsSpecialTemplateFieldKey(sf.Key)
+              && !(sf.Key == SpecialExpDateKey && entryAttributes.ContainsKey(SpecialExpDateKey)))
+            continue; // Handled via dedicated entry properties (Tags, OverrideUrl, ExpiryTime) unless stored as a string attribute
 
           usedKeys.Add(sf.Key);
           bool exists = entryAttributes.TryGetValue(sf.Key, out var val);
           string strVal = val?.Value ?? string.Empty;
           bool isProtected = (val?.IsProtected ?? false) || sf.IsProtected || sf.Key == PasswordKey;
+          ModernFieldType effectiveFieldType = isProtected
+              ? sf.FieldType
+              : DateFieldUtils.ResolveEffectiveDateFieldType(sf.FieldType, sf.Key, sf.Label, strVal, isCardTemplateContext);
 
           items.Add(new ModernEntryFieldItem
           {
@@ -989,7 +998,7 @@ namespace keepass2android.modern.Core
             IsCustom = sf.IsCustom,
             CanRename = false,
             FromTemplate = true,
-            FieldType = sf.FieldType,
+            FieldType = effectiveFieldType,
             TemplatePosition = sf.Position,
             ExistsOnEntry = exists
           });
@@ -1033,18 +1042,20 @@ namespace keepass2android.modern.Core
         usedKeys.Add(key);
         var val = entryAttributes[key];
         bool isProtected = val.IsProtected;
-        ModernFieldType fieldType;
-        if (entryAttributes.TryGetValue(TemplateTypePrefix + key, out var typeAttr)
+        ModernFieldType fieldType = isProtected
+            ? (val.Value.Contains('\n') ? ModernFieldType.ProtectedMultiline : ModernFieldType.ProtectedInline)
+            : (val.Value.Contains('\n') ? ModernFieldType.Multiline : ModernFieldType.Inline);
+        if (!isProtected
+            && entryAttributes.TryGetValue(TemplateTypePrefix + key, out var typeAttr)
             && !typeAttr.IsProtected
             && !string.IsNullOrWhiteSpace(typeAttr.Value))
         {
-          fieldType = ParseFieldType(typeAttr.Value, isProtected, key);
-        }
-        else
-        {
-          fieldType = isProtected
-              ? (val.Value.Contains('\n') ? ModernFieldType.ProtectedMultiline : ModernFieldType.ProtectedInline)
-              : (val.Value.Contains('\n') ? ModernFieldType.Multiline : ModernFieldType.Inline);
+          var parsedCustomType = ParseFieldType(typeAttr.Value, isProtectedAttr: false, key);
+          if (parsedCustomType == ModernFieldType.Date || parsedCustomType == ModernFieldType.YearMonth)
+          {
+            fieldType = DateFieldUtils.ResolveEffectiveDateFieldType(
+                parsedCustomType, key, DefaultLabelForKey(key), val.Value, isCardTemplateContext);
+          }
         }
 
         items.Add(new ModernEntryFieldItem

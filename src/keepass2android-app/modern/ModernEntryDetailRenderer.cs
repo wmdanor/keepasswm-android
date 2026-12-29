@@ -196,7 +196,7 @@ namespace keepass2android.modern
 
       // 6. Resolved Template & Standard Fields Card
       string? customOrderJson = _entry.CustomData.Get(ModernTemplateSchema.CustomFieldOrderKey);
-      var resolvedFields = ModernTemplateSchema.ResolveEntryFields(attrs, templateSchema, customOrderJson);
+      var resolvedFields = ModernTemplateSchema.ResolveEntryFields(attrs, templateSchema, customOrderJson, templateName);
 
       AddPrimaryFieldsCard(host, resolvedFields, pwOutput, hasLiveTotp, isSshKey);
 

@@ -335,7 +335,7 @@ namespace Kp2aModern.Tests
       Assert.False(ModernTemplateSchema.TryValidateTemplateEdit(badYmTemplate, out _, out var badYmErr));
       Assert.Contains("YYYY-MM", badYmErr!);
 
-      // Explicit _etm_type_* on custom entry fields is respected in ResolveEntryFields
+      // Explicit _etm_type_* on custom entry fields is respected for unprotected Date/YearMonth only
       var entryAttrs = new Dictionary<string, ModernStringValue>
       {
         ["Title"] = new() { Value = "Membership" },
@@ -343,10 +343,140 @@ namespace Kp2aModern.Tests
         ["_etm_type_Renewal"] = new() { Value = "YearMonth" },
         ["Joined"] = new() { Value = "2023-05-01" },
         ["_etm_type_Joined"] = new() { Value = "Date" },
+        ["DividerValue"] = new() { Value = "keep-visible" },
+        ["_etm_type_DividerValue"] = new() { Value = "Divider" },
+        ["SecretLink"] = new() { Value = "https://secret.example", IsProtected = true },
+        ["_etm_type_SecretLink"] = new() { Value = "URL" },
       };
       var resolved = ModernTemplateSchema.ResolveEntryFields(entryAttrs, null, null);
       Assert.Equal(ModernFieldType.YearMonth, resolved.Single(f => f.Key == "Renewal").FieldType);
       Assert.Equal(ModernFieldType.Date, resolved.Single(f => f.Key == "Joined").FieldType);
+      Assert.Equal(ModernFieldType.Inline, resolved.Single(f => f.Key == "DividerValue").FieldType);
+      Assert.Equal(ModernFieldType.ProtectedInline, resolved.Single(f => f.Key == "SecretLink").FieldType);
+
+      // Protected Date/YearMonth fields are preserved verbatim without blocking save or mutating legacy values
+      Assert.True(DateFieldUtils.TryResolveFieldValueForSave(
+          ModernFieldType.YearMonth, "Sep 2029", null, wasEdited: false, "Expiration Date",
+          out string protUnparseable, out string? protErr1, isProtected: true));
+      Assert.Null(protErr1);
+      Assert.Equal("Sep 2029", protUnparseable);
+
+      Assert.True(DateFieldUtils.TryResolveFieldValueForSave(
+          ModernFieldType.Date, "2026/04/03", null, wasEdited: false, "Date of Birth",
+          out string protLegacy, out string? protErr2, isProtected: true));
+      Assert.Null(protErr2);
+      Assert.Equal("2026/04/03", protLegacy);
+    }
+
+    [Theory]
+    [InlineData("202905", 2029, 5)]
+    [InlineData(" 202905 ", 2029, 5)]
+    [InlineData("190001", 1900, 1)]
+    [InlineData("219912", 2199, 12)]
+    public void LegacyYearMonthParsing_AcceptsCompactSixDigitYyyyMm(string input, int expectedYear, int expectedMonth)
+    {
+      YearMonth? parsed = DateFieldUtils.ParseLegacyYearMonth(input);
+      Assert.True(parsed.HasValue, $"Expected parse success for compact YYYYMM '{input}'");
+      Assert.Equal(expectedYear, parsed!.Value.Year);
+      Assert.Equal(expectedMonth, parsed.Value.Month);
+      Assert.Equal($"{expectedMonth:D2} / {expectedYear:D4}", DateFieldUtils.FormatDisplayYearMonthFromRaw(input));
+    }
+
+    [Theory]
+    [InlineData("189912")]
+    [InlineData("220001")]
+    [InlineData("202900")]
+    [InlineData("202913")]
+    [InlineData("052029")]
+    [InlineData("123456")]
+    [InlineData("202905\n")]
+    public void LegacyYearMonthParsing_RejectsInvalidSixDigitStrings(string input)
+    {
+      Assert.Null(DateFieldUtils.ParseLegacyYearMonth(input));
+    }
+
+    [Fact]
+    public void ImportedCreditCard_WithDateTypedAtExpDate202905_ResolvesToYearMonthAndPreservesFullDates()
+    {
+      // Real-world imported 1Password / KDBX Credit card template using _etm_type_@exp_date = Date
+      var templateAttrs = new Dictionary<string, ModernStringValue>
+      {
+        ["_etm_template"] = new() { Value = "1" },
+        ["_etm_position_Number"] = new() { Value = "0" },
+        ["_etm_title_Number"] = new() { Value = "Number" },
+        ["_etm_type_Number"] = new() { Value = "Inline" },
+        ["_etm_position_CVV"] = new() { Value = "1" },
+        ["_etm_title_CVV"] = new() { Value = "CVV" },
+        ["_etm_type_CVV"] = new() { Value = "Protected Inline" },
+        ["_etm_position_PIN"] = new() { Value = "2" },
+        ["_etm_title_PIN"] = new() { Value = "PIN" },
+        ["_etm_type_PIN"] = new() { Value = "Protected Inline" },
+        ["_etm_position_Card holder"] = new() { Value = "3" },
+        ["_etm_title_Card holder"] = new() { Value = "Card holder" },
+        ["_etm_type_Card holder"] = new() { Value = "Inline" },
+        ["_etm_position_@exp_date"] = new() { Value = "4" },
+        ["_etm_title_@exp_date"] = new() { Value = "@exp_date" },
+        ["_etm_type_@exp_date"] = new() { Value = "Date" },
+      };
+      var schema = ModernTemplateSchema.ParseTemplateSchema(templateAttrs);
+      Assert.Equal(ModernFieldType.Date, schema.Single(f => f.Key == "@exp_date").FieldType);
+
+      // Entry stores @exp_date = "202905"
+      var entryAttrs = new Dictionary<string, ModernStringValue>
+      {
+        ["Title"] = new() { Value = "Visa Platinum" },
+        ["Number"] = new() { Value = "4111222233334444" },
+        ["CVV"] = new() { Value = "123", IsProtected = true },
+        ["PIN"] = new() { Value = "9999", IsProtected = true },
+        ["Card holder"] = new() { Value = "Ada Lovelace" },
+        ["@exp_date"] = new() { Value = "202905" },
+      };
+
+      var resolved = ModernTemplateSchema.ResolveEntryFields(entryAttrs, schema, null, templateName: "Credit card");
+      var expField = Assert.Single(resolved, f => f.Key == "@exp_date");
+      Assert.True(expField.FromTemplate);
+      Assert.Equal(ModernFieldType.YearMonth, expField.FieldType);
+      Assert.Equal("05 / 2029", DateFieldUtils.FormatDisplayYearMonthFromRaw(expField.Value));
+      Assert.True(DateFieldUtils.IsExpiryFieldSemantic(expField.Key, expField.Label));
+
+      // Untouched save preserves "202905"; edited save canonicalizes to "2029-05"
+      Assert.True(DateFieldUtils.TryResolveFieldValueForSave(
+          expField.FieldType, "202905", "202905", wasEdited: false, expField.Label, out string untouched, out _));
+      Assert.Equal("202905", untouched);
+      Assert.True(DateFieldUtils.TryResolveFieldValueForSave(
+          expField.FieldType, "202905", "202905", wasEdited: true, expField.Label, out string canonical, out _));
+      Assert.Equal("2029-05", canonical);
+
+      // Empty @exp_date on imported Credit card template ALSO resolves to YearMonth for Edit picker
+      Assert.Equal(
+          ModernFieldType.YearMonth,
+          DateFieldUtils.ResolveEffectiveDateFieldType(
+              ModernFieldType.Date, "@exp_date", "Expiry Date", "", isCardTemplateContext: true));
+
+      // Any Date field storing strictly YearMonth (not full YYYY-MM-DD) upgrades to YearMonth
+      foreach (string ymVal in new[] { "202905", "2029-05", "05/29", "05/2029" })
+      {
+        Assert.Equal(
+            ModernFieldType.YearMonth,
+            DateFieldUtils.ResolveEffectiveDateFieldType(
+                ModernFieldType.Date, "CustomDate", "CustomDate", ymVal, isCardTemplateContext: false));
+      }
+
+      // Genuine full-date document fields (ID Card, Identity, Passport) stay Date!
+      Assert.False(DateFieldUtils.IsCardTemplateContext("ID Card", new[] { "Number", "Name", "Issue Date", "@exp_date" }));
+      Assert.False(DateFieldUtils.IsCardTemplateContext("Identity", new[] { "Full Name", "Date of Birth", "ID Expiration Date" }));
+      Assert.Equal(
+          ModernFieldType.Date,
+          DateFieldUtils.ResolveEffectiveDateFieldType(
+              ModernFieldType.Date, "ID Expiration Date", "ID Expiration Date", "", isCardTemplateContext: false));
+      Assert.Equal(
+          ModernFieldType.Date,
+          DateFieldUtils.ResolveEffectiveDateFieldType(
+              ModernFieldType.Date, "Passport Expiration Date", "Passport Expiration Date", "2030-05-15", isCardTemplateContext: true));
+      Assert.Equal(
+          ModernFieldType.Date,
+          DateFieldUtils.ResolveEffectiveDateFieldType(
+              ModernFieldType.Date, "@exp_date", "Expiry Date", "2030-05-15", isCardTemplateContext: true));
     }
   }
 }
