@@ -937,9 +937,14 @@ public class SftpStorage extends JavaFileStorageBase {
 	}
 
 	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
+	public String externalizeSecretsFromUri(String uri) throws UnsupportedEncodingException {
+		return _credentialStore != null ? _credentialStore.externalizeSecretsFromUri(uri) : uri;
+	}
+
+	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
 	public String migrateLegacyUriAndExternalizeSecrets(String legacyUri) throws UnsupportedEncodingException {
 		String normalized = SftpUriCodec.migrateLegacyUri(legacyUri);
-		return _credentialStore != null ? _credentialStore.externalizeSecretsFromUri(normalized) : normalized;
+		return externalizeSecretsFromUri(normalized);
 	}
 
 	private void appendOptions(StringBuilder uri, Map<String, String> opts)

@@ -103,4 +103,40 @@ public class SftpCredentialStoreTest {
 		// Already-clean URI is returned unchanged
 		assertEquals(clean, store.externalizeSecretsFromUri(clean));
 	}
+
+	@Test
+	public void externalizesSecretsWithoutDoubleEncodingPercentEncodedPaths() throws Exception {
+		Map<String, String> backing = new HashMap<>();
+		SftpCredentialStore store = new SftpCredentialStore(newAes256Key(), backing);
+
+		// Simulates a URI already migrated by SftpUriCodec.migrateLegacyUri (contains %20, %23, UTF-8 %C3%A9)
+		String alreadyEncoded = "sftp://alice:MyP%40ss@nas.example.com:22/my%20vaults/caf%C3%A9%231/db.kdbx?phrase=KeyP%23hrase";
+		String clean = store.externalizeSecretsFromUri(alreadyEncoded);
+
+		assertFalse(clean.contains("%2520"));
+		assertFalse(clean.contains("%2523"));
+		assertFalse(clean.contains("%25C3"));
+		assertTrue(clean.contains("/my%20vaults/caf%C3%A9%231/db.kdbx"));
+		assertEquals("MyP@ss", store.loadPassword("nas.example.com", 22, "alice"));
+	}
+
+	@Test
+	public void rejectsCiphertextSwappedAcrossCredentialSlots() throws Exception {
+		Map<String, String> backing = new HashMap<>();
+		SftpCredentialStore store = new SftpCredentialStore(newAes256Key(), backing);
+
+		store.savePassword("host-a.example.com", 22, "alice", "secret-a");
+		store.savePassword("host-b.example.com", 22, "bob", "secret-b");
+		assertEquals(2, backing.size());
+
+		String[] keys = backing.keySet().toArray(new String[0]);
+		String val0 = backing.get(keys[0]);
+		String val1 = backing.get(keys[1]);
+		// Swap ciphertexts between the two slots: GCM AAD bound to slotKey must reject both
+		backing.put(keys[0], val1);
+		backing.put(keys[1], val0);
+
+		assertNull(store.loadPassword("host-a.example.com", 22, "alice"));
+		assertNull(store.loadPassword("host-b.example.com", 22, "bob"));
+	}
 }

@@ -313,13 +313,15 @@ jobs:
 
       # Checks of this workflow belong to modern-ui, so show the result on the built commit.
       - name: Report result on the commit
-        if: always() && steps.target.outputs.kind != ''
+        if: always() && steps.target.outputs.kind != '' && steps.target.outputs.head_sha != ''
         env:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          TARGET_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+          TARGET_BUILD_NUM: ${{ steps.target.outputs.build_num }}
         run: |
-          gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${TARGET_HEAD_SHA}" \
             -f state="$STATE" \
             -f context="Signed APKs" \
-            -f description="Build ${BUILD_NUM}" \
+            -f description="Build ${TARGET_BUILD_NUM}" \
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null

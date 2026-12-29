@@ -52,8 +52,11 @@ namespace keepass2android.modern.Core
 
       if (!Uri.TryCreate(uriOrPath, UriKind.Absolute, out Uri? uri))
       {
-        return failClosedOnUnparseable && uriOrPath.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase)
-          ? "sftp://"
+        if (!failClosedOnUnparseable)
+          return uriOrPath;
+        int schemeEnd = uriOrPath.IndexOf("://", StringComparison.Ordinal);
+        return schemeEnd > 0
+          ? uriOrPath.Substring(0, schemeEnd + 3)
           : uriOrPath;
       }
 
@@ -97,13 +100,13 @@ namespace keepass2android.modern.Core
     }
 
     /// <summary>
-    /// Returns true if <paramref name="uriOrPath"/> uses the {@code sftp://} scheme.
+    /// Returns true if <paramref name="uriOrPath"/> uses the {@code sftp://} scheme (including
+    /// percent-encoded IPv6 host forms that <see cref="Uri.TryCreate(string, UriKind, out Uri)"/> rejects).
     /// </summary>
     public static bool IsSftpUri(string? uriOrPath)
     {
       return !string.IsNullOrEmpty(uriOrPath)
-             && Uri.TryCreate(uriOrPath, UriKind.Absolute, out Uri? uri)
-             && string.Equals(uri.Scheme, "sftp", StringComparison.OrdinalIgnoreCase);
+             && uriOrPath.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? SanitizeUserInfo(string? userInfo)

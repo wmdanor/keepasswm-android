@@ -107,5 +107,16 @@ namespace keepass2android.modern.Core
         CryptographicOperations.ZeroMemory(providedBytes);
       }
     }
+
+    /// <summary>
+    /// Verifies that an activity's calling package matches our own package name before attaching
+    /// internal AppTask extras or the internal IPC token to an activity result Intent.
+    /// </summary>
+    public static bool IsInternalCallerPackage(string? callingPackage, string? ownPackage)
+    {
+      return !string.IsNullOrEmpty(callingPackage)
+             && !string.IsNullOrEmpty(ownPackage)
+             && string.Equals(callingPackage, ownPackage, StringComparison.Ordinal);
+    }
   }
 }

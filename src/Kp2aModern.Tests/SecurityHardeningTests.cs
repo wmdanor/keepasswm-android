@@ -49,6 +49,11 @@ namespace Kp2aModern.Tests
       Assert.False(AppTaskSecurityPolicy.VerifyIpcToken(tokenA, ""));
       Assert.False(AppTaskSecurityPolicy.VerifyIpcToken(tokenA, null));
       Assert.False(AppTaskSecurityPolicy.VerifyIpcToken(tokenA, "not-valid-hex"));
+
+      Assert.True(AppTaskSecurityPolicy.IsInternalCallerPackage("io.github.wmdanor.keepasswm", "io.github.wmdanor.keepasswm"));
+      Assert.False(AppTaskSecurityPolicy.IsInternalCallerPackage("com.attacker.app", "io.github.wmdanor.keepasswm"));
+      Assert.False(AppTaskSecurityPolicy.IsInternalCallerPackage(null, "io.github.wmdanor.keepasswm"));
+      Assert.False(AppTaskSecurityPolicy.IsInternalCallerPackage("", "io.github.wmdanor.keepasswm"));
     }
 
     [Fact]
@@ -78,11 +83,18 @@ namespace Kp2aModern.Tests
       Assert.Contains("bob@cloud.example.com", cleanDav);
       Assert.Contains("safe=1", cleanDav);
 
-      // Fail-closed mode prevents leaking unparseable sftp:// URIs containing secrets
+      // Fail-closed mode prevents leaking unparseable sftp:// and non-sftp:// URIs containing secrets
       string malformedSftp = "sftp://alice:secret@%3A%3A1:2222/vault.kdbx?phrase=topsecret";
+      Assert.True(UriCredentialSanitizer.IsSftpUri(malformedSftp));
       string failedClosed = UriCredentialSanitizer.StripCredentials(malformedSftp, failClosedOnUnparseable: true);
       Assert.DoesNotContain("secret", failedClosed);
       Assert.DoesNotContain("topsecret", failedClosed);
+
+      string malformedHttps = "https://bob:supersecret@bad[host/db.kdbx?token=xyz";
+      string failedHttps = UriCredentialSanitizer.StripCredentials(malformedHttps, failClosedOnUnparseable: true);
+      Assert.Equal("https://", failedHttps);
+      Assert.DoesNotContain("supersecret", failedHttps);
+      Assert.DoesNotContain("xyz", failedHttps);
     }
   }
 }

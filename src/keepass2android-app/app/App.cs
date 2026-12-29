@@ -1491,6 +1491,7 @@ namespace keepass2android
 
     internal void OnCreate(Application app)
     {
+      AppTask.EnsureInternalIpcTokenInitialized(app);
       FileDbHelper = new FileDbHelper(app);
       FileDbHelper.Open();
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
@@ -1554,7 +1555,7 @@ namespace keepass2android
           var sftpStorage = new Keepass2android.Javafilestorage.SftpStorage(ctx.ApplicationContext ?? ctx);
           FileDbHelper.MigrateStoredPaths(
               SftpCredentialsMigratedKey,
-              path => sftpStorage.MigrateLegacyUriAndExternalizeSecrets(path),
+              path => sftpStorage.ExternalizeSecretsFromUri(path),
               (oldPath, newPath) =>
               {
                 CachingFileStorage.MigrateCacheFilesForPathChange(cacheDir, legacyCacheDir, oldPath, newPath);

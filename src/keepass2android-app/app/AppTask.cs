@@ -257,14 +257,19 @@ namespace keepass2android
     private static readonly object InternalIpcTokenLock = new object();
     private static string _cachedInternalIpcToken;
 
-    private static string GetOrCreateInternalIpcToken()
+    public static void EnsureInternalIpcTokenInitialized(Context ctx = null)
+    {
+      GetOrCreateInternalIpcToken(ctx);
+    }
+
+    private static string GetOrCreateInternalIpcToken(Context explicitCtx = null)
     {
       lock (InternalIpcTokenLock)
       {
         if (keepass2android.modern.Core.AppTaskSecurityPolicy.IsValidTokenFormat(_cachedInternalIpcToken))
           return _cachedInternalIpcToken;
 
-        var ctx = LocaleManager.LocalizedAppContext ?? Application.Context;
+        var ctx = explicitCtx ?? LocaleManager.LocalizedAppContext ?? Application.Context;
         if (ctx != null)
         {
           var prefs = ctx.GetSharedPreferences(InternalIpcPrefsName, FileCreationMode.Private);
@@ -417,8 +422,21 @@ namespace keepass2android
       groupBaseActivity.SetupNormalButtons();
     }
 
+    public static bool IsInternalCaller(Activity activity)
+    {
+      return activity != null
+             && keepass2android.modern.Core.AppTaskSecurityPolicy.IsInternalCallerPackage(
+               activity.CallingPackage,
+               activity.PackageName);
+    }
+
     public void SetActivityResult(Activity activity, Result result)
     {
+      if (!IsInternalCaller(activity))
+      {
+        activity.SetResult(result);
+        return;
+      }
       Intent data = new Intent();
       ToIntent(data);
       activity.SetResult(result, data);

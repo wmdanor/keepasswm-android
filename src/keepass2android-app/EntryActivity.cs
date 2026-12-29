@@ -1400,6 +1400,11 @@ namespace keepass2android
 
     private void RequiresRefresh()
     {
+      if (!AppTask.IsInternalCaller(this))
+      {
+        SetResult(KeePass.ExitRefresh);
+        return;
+      }
       Intent ret = new Intent();
       ret.PutExtra(KeyRefreshPos, _pos);
       AppTask.ToIntent(ret);
@@ -1421,10 +1426,8 @@ namespace keepass2android
 
         //make sure app task is passed to calling activity.
         //the result code might be modified later.
-        Intent retData = new Intent();
         AppTask = appTask;
-        appTask.ToIntent(retData);
-        SetResult(KeePass.ExitNormal, retData);
+        appTask.SetActivityResult(this, KeePass.ExitNormal);
       }
 
 
@@ -1843,9 +1846,7 @@ namespace keepass2android
             RunOnUiThread(() =>
                       {
                         //task is completed -> return NullTask
-                        Intent resIntent = new Intent();
-                        new NullTask().ToIntent(resIntent);
-                        SetResult(KeePass.ExitCloseAfterTaskComplete, resIntent);
+                        new NullTask().SetActivityResult(this, KeePass.ExitCloseAfterTaskComplete);
                         //close activity:
                         Finish();
                       }

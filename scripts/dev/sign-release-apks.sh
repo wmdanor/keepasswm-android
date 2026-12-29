@@ -61,10 +61,15 @@ check_apk() {
     if grep -q '^application-debuggable' <<<"$badging"; then
         die "$apk is debuggable."
     fi
-    # Require android:allowBackup="false" so Android Auto Backup cannot exfiltrate local secrets/state.
+    # Require android:allowBackup="false" on <application> so Android Auto Backup cannot exfiltrate local secrets/state.
     manifest_xml="$("$BUILD_TOOLS/aapt2" dump xmltree --file AndroidManifest.xml "$apk")"
-    if ! grep -qE 'android:allowBackup\(0x01010280\)=\(type 0x12\)0x0\b|allowBackup.*=false' <<<"$manifest_xml"; then
-        die "$apk does not explicitly set android:allowBackup=\"false\"."
+    if ! awk '
+      /^[[:space:]]*E: application / { in_app=1; next }
+      in_app && /^[[:space:]]*E: / { in_app=0 }
+      in_app && /android:allowBackup\(0x01010280\)=\(type 0x12\)0x0([^0-9a-fA-F]|$)/ { found=1 }
+      END { exit(found ? 0 : 1) }
+    ' <<<"$manifest_xml"; then
+        die "$apk does not explicitly set android:allowBackup=\"false\" on <application>."
     fi
     # Enforce zero-network and no-installer guarantees on the Offline (NoNet) APK.
     if [[ "$is_nonet" == "1" ]]; then

@@ -316,7 +316,12 @@ namespace keepass2android
       _biometryIdentifier?.StopListening();
 
       var db = App.Kp2a.GetDbForQuickUnlock();
-      if (db == null || _biometryIdentifier is not BiometricDecryption biometricDec || cryptoObject?.Cipher == null)
+      if (db == null)
+      {
+        Finish();
+        return;
+      }
+      if (_biometryIdentifier is not BiometricDecryption biometricDec || cryptoObject?.Cipher == null)
       {
         Kp2aLog.Log("QuickUnlock biometric auth missing CryptoObject or decryption state.");
         HandleFingerprintKeyInvalidated();
@@ -479,6 +484,8 @@ namespace keepass2android
     {
       //the key is gone or invalid: stale preferences (e.g. restored from a backup) must not be kept
       var db = App.Kp2a.GetDbForQuickUnlock();
+      if (db == null)
+        return;
       ISharedPreferencesEditor edit = PreferenceManager.GetDefaultSharedPreferences(this).Edit();
       edit.PutString(db.CurrentFingerprintPrefKey, "");
       edit.PutString(db.CurrentFingerprintModePrefKey, FingerprintUnlockMode.Disabled.ToString());

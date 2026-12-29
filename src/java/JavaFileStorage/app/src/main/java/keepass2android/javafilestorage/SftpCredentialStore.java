@@ -33,6 +33,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Locale;
@@ -180,8 +181,16 @@ final class SftpCredentialStore {
 				cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
 			}
 
+			byte[] aad = slotKey.getBytes(StandardCharsets.UTF_8);
+			cipher.updateAAD(aad);
+
 			byte[] plaintext = secret.getBytes(StandardCharsets.UTF_8);
-			byte[] ciphertext = cipher.doFinal(plaintext);
+			byte[] ciphertext;
+			try {
+				ciphertext = cipher.doFinal(plaintext);
+			} finally {
+				Arrays.fill(plaintext, (byte) 0);
+			}
 			byte[] combined = new byte[iv.length + ciphertext.length];
 			System.arraycopy(iv, 0, combined, 0, iv.length);
 			System.arraycopy(ciphertext, 0, combined, iv.length, ciphertext.length);
@@ -213,8 +222,13 @@ final class SftpCredentialStore {
 			}
 			Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
 			cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
+			cipher.updateAAD(slotKey.getBytes(StandardCharsets.UTF_8));
 			byte[] plaintext = cipher.doFinal(ciphertext);
-			return new String(plaintext, StandardCharsets.UTF_8);
+			try {
+				return new String(plaintext, StandardCharsets.UTF_8);
+			} finally {
+				Arrays.fill(plaintext, (byte) 0);
+			}
 		} catch (Exception e) {
 			logWarn("SftpCredentialStore: failed to decrypt SFTP credential: " + e.getClass().getSimpleName());
 			return null;
@@ -287,18 +301,24 @@ final class SftpCredentialStore {
 					if (fis.read(raw) == 32) {
 						return new SecretKeySpec(raw, "AES");
 					}
+				} finally {
+					Arrays.fill(raw, (byte) 0);
 				}
 			}
 			byte[] raw = new byte[32];
-			_secureRandom.nextBytes(raw);
-			try (FileOutputStream fos = new FileOutputStream(keyFile)) {
-				fos.write(raw);
+			try {
+				_secureRandom.nextBytes(raw);
+				try (FileOutputStream fos = new FileOutputStream(keyFile)) {
+					fos.write(raw);
+				}
+				keyFile.setReadable(false, false);
+				keyFile.setWritable(false, false);
+				keyFile.setReadable(true, true);
+				keyFile.setWritable(true, true);
+				return new SecretKeySpec(raw, "AES");
+			} finally {
+				Arrays.fill(raw, (byte) 0);
 			}
-			keyFile.setReadable(false, false);
-			keyFile.setWritable(false, false);
-			keyFile.setReadable(true, true);
-			keyFile.setWritable(true, true);
-			return new SecretKeySpec(raw, "AES");
 		} catch (Exception e) {
 			throw new GeneralSecurityException("Failed to initialize legacy SFTP key", e);
 		}
