@@ -276,4 +276,59 @@ public class SftpUriCodecTest {
 		assertThrows(IllegalArgumentException.class,
 				() -> SftpUriCodec.parse("sftp://u@nas%C2%A0.local/vault.kdbx"));
 	}
+
+	@Test
+	public void supportsAllowedTransportValuesAndRejectsUnknownOrInjectedValues() throws Exception {
+		// Omitted transport defaults to null (plain SFTP)
+		SftpUriCodec.ParsedUri omitted = SftpUriCodec.parse("sftp://sync@nas.local/vault.kdbx?key=vault%3Aauto");
+		assertNull(omitted.options.get(SftpUriCodec.TRANSPORT_OPTION_NAME));
+
+		// Explicit sftp transport round-trips
+		Map<String, String> sftpOpts = new LinkedHashMap<>();
+		sftpOpts.put("key", "vault:auto");
+		sftpOpts.put("transport", "sftp");
+		String sftpUri = SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null, sftpOpts);
+		SftpUriCodec.ParsedUri parsedSftp = SftpUriCodec.parse(sftpUri);
+		assertEquals("sftp", parsedSftp.options.get("transport"));
+		assertEquals("vault:auto", parsedSftp.options.get("key"));
+
+		// Explicit kpwm-sync-v1 transport round-trips
+		Map<String, String> syncOpts = new LinkedHashMap<>();
+		syncOpts.put("key", "vault:auto");
+		syncOpts.put("transport", "kpwm-sync-v1");
+		String syncUri = SftpUriCodec.buildFullPath("nas.local", 2222, "/personal.kdbx", "sync", null, syncOpts);
+		SftpUriCodec.ParsedUri parsedSync = SftpUriCodec.parse(syncUri);
+		assertEquals("kpwm-sync-v1", parsedSync.options.get("transport"));
+		assertEquals("vault:auto", parsedSync.options.get("key"));
+		assertEquals(2222, parsedSync.port);
+		assertEquals("/personal.kdbx", parsedSync.localPath);
+
+		// Unknown, uppercase, empty, bare, duplicate, or injected transport options must be rejected
+		String[] badUris = new String[] {
+			"sftp://sync@nas.local/vault.kdbx?transport=exec",
+			"sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v2",
+			"sftp://sync@nas.local/vault.kdbx?transport=SFTP",
+			"sftp://sync@nas.local/vault.kdbx?transport=KPWM-SYNC-V1",
+			"sftp://sync@nas.local/vault.kdbx?transport=",
+			"sftp://sync@nas.local/vault.kdbx?transport",
+			"sftp://sync@nas.local/vault.kdbx?Transport=kpwm-sync-v1",
+			"sftp://sync@nas.local/vault.kdbx?TRANSPORT=sftp",
+			"sftp://sync@nas.local/vault.kdbx?transport=sftp&transport=kpwm-sync-v1",
+			"sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v1&transport=sftp",
+			"sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v1%20--evil",
+		};
+		for (String bad : badUris) {
+			assertThrows("Expected rejection for " + bad, IllegalArgumentException.class, () -> SftpUriCodec.parse(bad));
+		}
+
+		assertThrows(IllegalArgumentException.class,
+				() -> SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null,
+						Collections.singletonMap("transport", "exec")));
+		assertThrows(IllegalArgumentException.class,
+				() -> SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null,
+						Collections.singletonMap("Transport", "kpwm-sync-v1")));
+		assertThrows(IllegalArgumentException.class,
+				() -> SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null,
+						Collections.singletonMap("transport", "")));
+	}
 }

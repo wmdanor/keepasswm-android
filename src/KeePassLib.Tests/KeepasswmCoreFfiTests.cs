@@ -25,6 +25,21 @@ namespace KeePassLibTests
           info.Operations,
           op => string.Equals(op.Op, KeepasswmCoreClient.MergePlanOp, StringComparison.Ordinal));
       Assert.Equal(new[] { 1u }, mergeOp.Rules);
+
+      foreach (string syncOpName in new[]
+      {
+        KeepasswmCoreClient.SyncEncodeClientRequestOp,
+        KeepasswmCoreClient.SyncDecodeServerPayloadOp,
+        KeepasswmCoreClient.SyncDecodeServerFrameOp,
+        KeepasswmCoreClient.SyncValidateVaultNameOp,
+        KeepasswmCoreClient.SyncValidateKdbxHeaderOp,
+      })
+      {
+        KeepasswmCoreOperationInfo syncOp = Assert.Single(
+            info.Operations,
+            op => string.Equals(op.Op, syncOpName, StringComparison.Ordinal));
+        Assert.Equal(new[] { 1u }, syncOp.Rules);
+      }
     }
 
     [Theory]

@@ -34,6 +34,7 @@
   <Target Name="EnsureKeepasswmCoreHostAssets" BeforeTargets="BeforeBuild">
     <Error Condition="!Exists('..\..\build\keepasswm-core\host\libkeepasswm_core.so') And !Exists('..\..\build\keepasswm-core\host\libkeepasswm_core.dylib')" Text="Missing host keepasswm_core native library under build/keepasswm-core/host/. Run ./scripts/dev/build-core.sh host (or ./scripts/dev/test.sh)." />
     <Error Condition="!Exists('..\..\build\keepasswm-core\src\cases\merge\fingerprints.json')" Text="Missing pinned keepasswm-core shared cases under build/keepasswm-core/src/cases/merge/. Run ./scripts/dev/build-core.sh host (or ./scripts/dev/test.sh)." />
+    <Error Condition="!Exists('..\..\build\keepasswm-core\src\cases\sync-protocol\01_valid_client_requests.json')" Text="Missing pinned keepasswm-core sync-protocol cases under build/keepasswm-core/src/cases/sync-protocol/. Run ./scripts/dev/build-core.sh host (or ./scripts/dev/test.sh)." />
   </Target>
 
 </Project>

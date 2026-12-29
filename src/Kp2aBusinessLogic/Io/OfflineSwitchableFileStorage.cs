@@ -39,7 +39,7 @@ namespace keepass2android.Io
   /// Encapsulates another IFileStorage. Allows to switch to offline mode by throwing
   /// an exception when trying to read or write a file.
   /// </summary>
-  public class OfflineSwitchableFileStorage : IFileStorage, IOfflineSwitchable, IPermissionRequestingFileStorage, IConditionalReplace
+  public class OfflineSwitchableFileStorage : IFileStorage, IOfflineSwitchable, IPermissionRequestingFileStorage, IConditionalReplace, IAuthoritativeRemoteHashStorage
   {
     private readonly IFileStorage _baseStorage;
     public bool IsOffline { get; set; }
@@ -106,6 +106,26 @@ namespace keepass2android.Io
     {
       AssertOnline();
       return ((IConditionalReplace)_baseStorage).ReplaceIfUnchanged(ioc, data, expectedHash);
+    }
+
+    public bool SupportsAuthoritativeRemoteHash(IOConnectionInfo ioc)
+    {
+      return _baseStorage is IAuthoritativeRemoteHashStorage hashStorage
+          && hashStorage.SupportsAuthoritativeRemoteHash(ioc);
+    }
+
+    public bool TryGetAuthoritativeRemoteSha256(IOConnectionInfo ioc, out string sha256Hex, out bool exists)
+    {
+      if (_baseStorage is IAuthoritativeRemoteHashStorage hashStorage
+          && hashStorage.SupportsAuthoritativeRemoteHash(ioc))
+      {
+        AssertOnline();
+        return hashStorage.TryGetAuthoritativeRemoteSha256(ioc, out sha256Hex, out exists);
+      }
+
+      sha256Hex = null;
+      exists = false;
+      return false;
     }
 
     public string GetFilenameWithoutPathAndExt(IOConnectionInfo ioc)

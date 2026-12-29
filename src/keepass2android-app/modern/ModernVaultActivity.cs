@@ -128,6 +128,7 @@ namespace keepass2android.modern
     private Dialog? _activeVaultActionDialog;
     private bool _isActivityResumed;
     private bool _hasDeferredOfflineSync;
+    private readonly ModernSyncPushController _syncPushController = new ModernSyncPushController();
 #if !NoNet
     private VaultNetworkCallback? _networkCallback;
     private Java.Lang.Runnable? _networkRestoreRetryRunnable;
@@ -1156,6 +1157,7 @@ namespace keepass2android.modern
         RegisterNetworkCallback();
         bool suppressBackgroundResume = ModernSyncStatusTracker.ConsumeSuppressNextResumeAutoSync(App.Kp2a.CurrentDb?.Ioc);
         TryTriggerAutoSync(AutoSyncTriggerReason.Resume, suppressBackgroundResume: suppressBackgroundResume);
+        StartForegroundSyncPushIfEligible();
         if (App.Kp2a.OpenDatabases.Skip(1).Any()
             && !App.Kp2a.OfflineMode
             && _activeVaultActionDialog?.IsShowing != true
@@ -1164,11 +1166,16 @@ namespace keepass2android.modern
           new SyncUtil(this).TryStartPendingSyncs(excludeDatabase: App.Kp2a.CurrentDb);
         }
       }
+      else
+      {
+        _syncPushController.Stop();
+      }
     }
 
     protected override void OnPause()
     {
       _isActivityResumed = false;
+      _syncPushController.Stop();
       CancelNetworkRestoreRetry();
       UnregisterNetworkCallback();
       ModernSyncStatusTracker.StatusChanged -= OnSyncStatusChanged;
@@ -1182,6 +1189,7 @@ namespace keepass2android.modern
     protected override void OnDestroy()
     {
       _isActivityResumed = false;
+      _syncPushController.Dispose();
       CancelNetworkRestoreRetry();
       UnregisterNetworkCallback();
       CancelAutoUpdateCheck();
@@ -1355,6 +1363,7 @@ namespace keepass2android.modern
         {
           _activity._isActivityResumed = false;
           _activity._hasDeferredOfflineSync = false;
+          _activity._syncPushController.Stop();
           _activity.CancelNetworkRestoreRetry();
           _activity.UnregisterNetworkCallback();
           _activity.DismissActiveVaultActionDialog();
@@ -1487,6 +1496,39 @@ namespace keepass2android.modern
       return true;
     }
 
+    private bool IsNetworkAllowedForForegroundPush()
+    {
+#if !NoNet
+      if (!HasActiveNetworkConnectivity())
+        return false;
+
+      try
+      {
+        var prefs = AndroidX.Preference.PreferenceManager.GetDefaultSharedPreferences(this);
+        if (prefs != null && prefs.GetBoolean("BackgroundSyncWifiOnly", false))
+        {
+          return ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) == Permission.Granted
+              && NetworkUtils.IsAllowedNetwork(App.Context, SSIDManagerActivity.LoadSSIDS(App.Context));
+        }
+      }
+      catch
+      {
+      }
+      return true;
+#else
+      return false;
+#endif
+    }
+
+    private void StartForegroundSyncPushIfEligible()
+    {
+      _syncPushController.StartIfEligible(
+          this,
+          App.Kp2a.CurrentDb,
+          isActivityResumed: () => _isActivityResumed && !IsFinishing && !IsDestroyed,
+          isNetworkAllowed: IsNetworkAllowedForForegroundPush);
+    }
+
 #if !NoNet
     private bool HasNetworkInternetCapability(Android.Net.Network network)
     {
@@ -1512,6 +1554,7 @@ namespace keepass2android.modern
         if (IsFinishing || IsDestroyed || !_isActivityResumed || !App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked)
           return;
         TryTriggerAutoSync(AutoSyncTriggerReason.NetworkRestored);
+        StartForegroundSyncPushIfEligible();
       });
     }
 
@@ -3478,6 +3521,23 @@ namespace keepass2android.modern
         return lbl;
       }
 
+      AddLabel(Resource.String.modern_sftp_transport_label);
+      var transportSpinner = new Spinner(this);
+      ModernUiWidgets.StyleSpinner(
+          this,
+          transportSpinner,
+          new[]
+          {
+            GetString(Resource.String.modern_sftp_transport_sftp),
+            GetString(Resource.String.modern_sftp_transport_kpwm_sync)
+          });
+      bool initialIsKpwmSync = string.Equals(
+          existing.Transport,
+          KeePassLib.KeepasswmCore.KpwmSyncUriHelper.TransportKpwmSyncV1,
+          StringComparison.Ordinal);
+      transportSpinner.SetSelection(initialIsKpwmSync ? 1 : 0);
+      root.AddView(transportSpinner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+
       AddLabel(Resource.String.modern_sftp_host_label);
       var hostEdit = ModernUiWidgets.CreateInputBox(this, existing.Host, GetString(Resource.String.modern_sftp_host_hint), textSizeSp: 14f);
       hostEdit.InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextVariationUri;
@@ -3493,10 +3553,21 @@ namespace keepass2android.modern
       userEdit.InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextFlagNoSuggestions;
       root.AddView(userEdit);
 
-      AddLabel(Resource.String.modern_sftp_path_label);
-      var pathEdit = ModernUiWidgets.CreateInputBox(this, existing.RemotePath, GetString(Resource.String.modern_sftp_path_hint), textSizeSp: 14f);
+      var pathLabel = AddLabel(initialIsKpwmSync ? Resource.String.modern_sftp_vault_name_label : Resource.String.modern_sftp_path_label);
+      var pathEdit = ModernUiWidgets.CreateInputBox(
+          this,
+          existing.RemotePath,
+          GetString(initialIsKpwmSync ? Resource.String.modern_sftp_vault_name_hint : Resource.String.modern_sftp_path_hint),
+          textSizeSp: 14f);
       pathEdit.InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextVariationUri;
       root.AddView(pathEdit);
+
+      transportSpinner.ItemSelected += (s, e) =>
+      {
+        bool useKpwmSync = e.Position == 1;
+        pathLabel.Text = GetString(useKpwmSync ? Resource.String.modern_sftp_vault_name_label : Resource.String.modern_sftp_path_label);
+        pathEdit.Hint = GetString(useKpwmSync ? Resource.String.modern_sftp_vault_name_hint : Resource.String.modern_sftp_path_hint);
+      };
 
       AddLabel(Resource.String.modern_sftp_key_label);
       var keySpinner = new Spinner(this);
@@ -3540,6 +3611,7 @@ namespace keepass2android.modern
           string chosenSelector = (idx >= 0 && idx < keyOptions.Count)
               ? keyOptions[idx].Selector
               : ModernSftpVaultKeyHelper.AutoSelector;
+          bool useKpwmSync = transportSpinner.SelectedItemPosition == 1;
 
           var cfg = new SftpBootstrapConfig
           {
@@ -3550,7 +3622,8 @@ namespace keepass2android.modern
             ConnectTimeoutSec = existing.ConnectTimeoutSec,
             KeySelector = chosenSelector,
             KexAlgorithms = existing.KexAlgorithms,
-            ServerHostKeyAlgorithms = existing.ServerHostKeyAlgorithms
+            ServerHostKeyAlgorithms = existing.ServerHostKeyAlgorithms,
+            Transport = useKpwmSync ? KeePassLib.KeepasswmCore.KpwmSyncUriHelper.TransportKpwmSyncV1 : null
           };
 
           if (!ModernSftpVaultBridge.TryBootstrapCurrentDatabaseToSftp(this, db, cfg, out string? error))
@@ -3560,9 +3633,13 @@ namespace keepass2android.modern
           }
 
           dialog.Dismiss();
-          App.Kp2a.ShowMessage(this, GetString(Resource.String.modern_sftp_linked_notice), MessageSeverity.Info);
+          App.Kp2a.ShowMessage(
+              this,
+              GetString(useKpwmSync ? Resource.String.modern_sftp_kpwm_sync_linked_notice : Resource.String.modern_sftp_linked_notice),
+              MessageSeverity.Info);
           UpdateSyncIndicator(animateTransitions: false);
           SyncCurrentVault();
+          StartForegroundSyncPushIfEligible();
         };
       }
 #endif

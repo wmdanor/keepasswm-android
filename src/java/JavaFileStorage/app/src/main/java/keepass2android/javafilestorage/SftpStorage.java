@@ -39,6 +39,7 @@ import java.util.UUID;
 import java.util.Vector;
 
 import com.jcraft.jsch.Channel;
+import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.ChannelSftp;
 import com.jcraft.jsch.ChannelSftp.LsEntry;
 import com.jcraft.jsch.Identity;
@@ -104,6 +105,9 @@ public class SftpStorage extends JavaFileStorageBase {
 	private static final String SFTP_CONNECT_TIMEOUT_OPTION_NAME = "connectTimeout";
 	private static final String SFTP_KEYNAME_OPTION_NAME = "key";
 	private static final String SFTP_KEYPASSPHRASE_OPTION_NAME = "phrase";
+	public static final String SFTP_TRANSPORT_OPTION_NAME = SftpUriCodec.TRANSPORT_OPTION_NAME;
+	public static final String TRANSPORT_SFTP = SftpUriCodec.TRANSPORT_SFTP;
+	public static final String TRANSPORT_KPWM_SYNC_V1 = SftpUriCodec.TRANSPORT_KPWM_SYNC_V1;
 	public static final String VAULT_KEY_PREFIX = "vault:";
 
 	public static final String SSH_CFG_KEX = "kex";
@@ -119,6 +123,16 @@ public class SftpStorage extends JavaFileStorageBase {
 	private static final String THREAD_TAG = TAG + "[thread]";
 	private static final Object UPLOAD_LOCK = new Object();
 	private static final int SERVER_ALIVE_INTERVAL_MS = 30_000;
+	private static final int DEFAULT_EXEC_CHANNEL_CONNECT_TIMEOUT_MS = 15_000;
+	private static final OutputStream DISCARD_STREAM = new OutputStream() {
+		@Override
+		public void write(int b) {
+		}
+
+		@Override
+		public void write(byte[] b, int off, int len) {
+		}
+	};
 	private JSch jsch;
 	private volatile VaultSshIdentityProvider _vaultSshIdentityProvider;
 
@@ -144,6 +158,7 @@ public class SftpStorage extends JavaFileStorageBase {
 		public String localPath;
 		public String keyName;
 		public String keyPassphrase;
+		public String transport;
 		public int port;
 		public int connectTimeoutSec = UNSET_SFTP_CONNECT_TIMEOUT;
 		public final Map<String, String> configOpts = new HashMap<>();
@@ -152,7 +167,8 @@ public class SftpStorage extends JavaFileStorageBase {
 		public String toString() {
 			return "ConnectionInfo{host=" + host + ",port=" + port + ",user=" + username +
 					",pwd=<hidden>,localPath=" + localPath + ",key=" + keyName +
-					",phrase=<hidden>,connectTimeout=" + connectTimeoutSec +
+					",phrase=<hidden>,transport=" + transport +
+					",connectTimeout=" + connectTimeoutSec +
 					",cfgOpts=" + configOpts +
 					"}";
 		}
@@ -161,7 +177,8 @@ public class SftpStorage extends JavaFileStorageBase {
 	private static Map<String, String> buildOptionMap(ConnectionInfo ci, boolean includeSensitive) {
 		OptionMapBuilder b = new OptionMapBuilder()
 				.addOption(SFTP_CONNECT_TIMEOUT_OPTION_NAME, ci.connectTimeoutSec, cTimeoutResolver)
-				.addOption(SFTP_KEYNAME_OPTION_NAME, ci.keyName, nonBlankStringResolver);
+				.addOption(SFTP_KEYNAME_OPTION_NAME, ci.keyName, nonBlankStringResolver)
+				.addOption(SFTP_TRANSPORT_OPTION_NAME, ci.transport, nonBlankStringResolver);
 		// Assume all config options are not sensitive and use the same resolver...
 		for (Map.Entry<String, String> entry : ci.configOpts.entrySet()) {
 			b.addOption(entry.getKey(), entry.getValue(), nonBlankStringResolver);
@@ -473,7 +490,77 @@ public class SftpStorage extends JavaFileStorageBase {
 
 
 	ChannelSftp init(ConnectionInfo cInfo) throws JSchException, UnsupportedEncodingException {
+		if (TRANSPORT_KPWM_SYNC_V1.equals(cInfo.transport)) {
+			throw new JSchException("SFTP channel is disabled when transport=kpwm-sync-v1.");
+		}
+
 		Log.d(TAG, "init SFTP");
+		Session session = openSshSession(cInfo, true);
+		Channel channel = null;
+		try {
+			channel = session.openChannel("sftp");
+			channel.connect();
+			return (ChannelSftp) channel;
+		} catch (JSchException e) {
+			if (channel != null) {
+				try {
+					channel.disconnect();
+				} catch (Throwable ignored) {
+				}
+			}
+			try {
+				session.disconnect();
+			} catch (Throwable ignored) {
+			}
+			throw e;
+		}
+	}
+
+	/**
+	 * Opens an authenticated SSH {@link ChannelExec} running {@code kpwm-sync-v1} with PTY
+	 * disabled and stderr discarded. Shares 100% of {@link #openSshSession} (Ed25519 JCA,
+	 * known_hosts, ephemeral vault keys wiped immediately after connect, and IPv6->IPv4
+	 * fallback). Never falls back to SFTP.
+	 */
+	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
+	public SshExecSession openSyncExecSession(String path, boolean allowInteractivePrompt) throws Exception {
+		ConnectionInfo cInfo = splitStringToConnectionInfo(path);
+		if (!TRANSPORT_KPWM_SYNC_V1.equals(cInfo.transport)) {
+			throw new IllegalArgumentException("Sync exec session requires transport=kpwm-sync-v1.");
+		}
+
+		Session session = openSshSession(cInfo, allowInteractivePrompt);
+		ChannelExec channel = null;
+		try {
+			channel = (ChannelExec) session.openChannel("exec");
+			channel.setCommand(TRANSPORT_KPWM_SYNC_V1);
+			channel.setPty(false);
+			channel.setErrStream(DISCARD_STREAM);
+			InputStream in = channel.getInputStream();
+			OutputStream out = channel.getOutputStream();
+
+			int timeoutMs = cInfo.connectTimeoutSec != UNSET_SFTP_CONNECT_TIMEOUT
+					? cInfo.connectTimeoutSec * 1000
+					: DEFAULT_EXEC_CHANNEL_CONNECT_TIMEOUT_MS;
+			channel.connect(timeoutMs);
+			return new SshExecSession(session, channel, in, out);
+		} catch (Exception e) {
+			if (channel != null) {
+				try {
+					channel.disconnect();
+				} catch (Throwable ignored) {
+				}
+			}
+			try {
+				session.disconnect();
+			} catch (Throwable ignored) {
+			}
+			throw e;
+		}
+	}
+
+	private Session openSshSession(ConnectionInfo cInfo, boolean allowInteractivePrompt)
+			throws JSchException, UnsupportedEncodingException {
 		ensureAndroidEd25519Configured();
 
 		String base_dir = getBaseDir();
@@ -539,7 +626,7 @@ public class SftpStorage extends JavaFileStorageBase {
 
 				Log.e(THREAD_TAG, "getting session...");
 				Session session = localJsch.getSession(cInfo.username, cInfo.host, cInfo.port);
-				sessionConfigure(session, cInfo);
+				sessionConfigure(session, cInfo, allowInteractivePrompt);
 				try {
 					sessionConnect(session, cInfo);
 				} catch (JSchException connectEx) {
@@ -550,9 +637,7 @@ public class SftpStorage extends JavaFileStorageBase {
 					throw new JSchException(connectEx.getMessage() + detail, connectEx);
 				}
 
-				Channel channel = session.openChannel("sftp");
-				channel.connect();
-				return (ChannelSftp) channel;
+				return session;
 			} finally {
 				for (VaultSshIdentity id : identities) {
 					if (id != null) {
@@ -566,31 +651,33 @@ public class SftpStorage extends JavaFileStorageBase {
 			}
 		}
 
-		jsch = new JSch();
-		jsch.setKnownHosts(base_dir + "/known_hosts");
+		JSch localJsch = new JSch();
+		jsch = localJsch;
+		localJsch.setKnownHosts(base_dir + "/known_hosts");
 
-		String key_filepath = _keyUtils.resolveKeyFilePath(jsch, cInfo.keyName);
+		String key_filepath = _keyUtils.resolveKeyFilePath(localJsch, cInfo.keyName);
 
 		if (key_filepath != null) {
 			try {
-				jsch.addIdentity(key_filepath);
+				localJsch.addIdentity(key_filepath);
 			} catch (java.lang.Exception e) {
 
 			}
 		}
 
-		Log.e(THREAD_TAG, "getting session...");
-		Session session = jsch.getSession(cInfo.username, cInfo.host, cInfo.port);
+		try {
+			Log.e(THREAD_TAG, "getting session...");
+			Session session = localJsch.getSession(cInfo.username, cInfo.host, cInfo.port);
 
-		sessionConfigure(session, cInfo);
-		sessionConnect(session, cInfo);
-
-		Channel channel = session.openChannel("sftp");
-		channel.connect();
-		ChannelSftp c = (ChannelSftp) channel;
-
-		return c;
-
+			sessionConfigure(session, cInfo, allowInteractivePrompt);
+			sessionConnect(session, cInfo);
+			return session;
+		} finally {
+			try {
+				localJsch.removeAllIdentity();
+			} catch (JSchException ignored) {
+			}
+		}
 	}
 
 	/**
@@ -677,10 +764,54 @@ public class SftpStorage extends JavaFileStorageBase {
 		session.setServerAliveInterval(SERVER_ALIVE_INTERVAL_MS);
 	}
 
-	private void sessionConfigure(Session session, ConnectionInfo cInfo) {
-		Log.e(TAG, "creating SftpUserInfo");
-		UserInfo ui = new SftpUserInfo(cInfo.password, cInfo.keyPassphrase, _appContext);
-		session.setUserInfo(ui);
+	private static final class NonInteractiveUserInfo implements UserInfo {
+		private final String _password;
+		private final String _passphrase;
+
+		NonInteractiveUserInfo(String password, String passphrase) {
+			_password = password;
+			_passphrase = passphrase;
+		}
+
+		@Override
+		public String getPassphrase() {
+			return _passphrase;
+		}
+
+		@Override
+		public String getPassword() {
+			return _password;
+		}
+
+		@Override
+		public boolean promptPassword(String message) {
+			return _password != null;
+		}
+
+		@Override
+		public boolean promptPassphrase(String message) {
+			return _passphrase != null;
+		}
+
+		@Override
+		public boolean promptYesNo(String message) {
+			return false;
+		}
+
+		@Override
+		public void showMessage(String message) {
+		}
+	}
+
+	private void sessionConfigure(Session session, ConnectionInfo cInfo, boolean allowInteractivePrompt) {
+		if (allowInteractivePrompt) {
+			Log.e(TAG, "creating SftpUserInfo");
+			UserInfo ui = new SftpUserInfo(cInfo.password, cInfo.keyPassphrase, _appContext);
+			session.setUserInfo(ui);
+		} else {
+			session.setConfig("StrictHostKeyChecking", "yes");
+			session.setUserInfo(new NonInteractiveUserInfo(cInfo.password, cInfo.keyPassphrase));
+		}
 
 		if (isVaultKeyName(cInfo.keyName) && (cInfo.password == null || cInfo.password.isEmpty())) {
 			session.setConfig("PreferredAuthentications", "publickey");
@@ -715,7 +846,7 @@ public class SftpStorage extends JavaFileStorageBase {
 
 	@SuppressWarnings("unused")  // Exposed by JavaFileStorageBindings
 	public String createKeyPair() throws Exception {
-		return _keyUtils.createKeyPair(jsch);
+		return _keyUtils.createKeyPair(jsch != null ? jsch : new JSch());
 	}
 
 	@SuppressWarnings("unused")  // Exposed by JavaFileStorageBindings
@@ -793,6 +924,9 @@ public class SftpStorage extends JavaFileStorageBase {
 		}
 		if (options.containsKey(SFTP_KEYPASSPHRASE_OPTION_NAME)) {
 			ci.keyPassphrase = options.get(SFTP_KEYPASSPHRASE_OPTION_NAME);
+		}
+		if (options.containsKey(SFTP_TRANSPORT_OPTION_NAME)) {
+			ci.transport = options.get(SFTP_TRANSPORT_OPTION_NAME);
 		}
 
 		for (String cfgKey : SSH_CFG_CSV_EXPANDABLE) {
@@ -885,6 +1019,18 @@ public class SftpStorage extends JavaFileStorageBase {
 										String keyName, String keyPassphrase,
 										String kexAlgorithms, String shkAlgorithms)
 			throws UnsupportedEncodingException {
+		return buildFullPath(host, port, localPath, username, password, connectTimeoutSec,
+				keyName, keyPassphrase, kexAlgorithms, shkAlgorithms, null);
+	}
+
+	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
+	public String buildFullPath(String host, int port, String localPath,
+										String username, String password,
+										int connectTimeoutSec,
+										String keyName, String keyPassphrase,
+										String kexAlgorithms, String shkAlgorithms,
+										String transport)
+			throws UnsupportedEncodingException {
 
 		Map<String, String> options = new OptionMapBuilder()
 				.addOption(SFTP_CONNECT_TIMEOUT_OPTION_NAME, connectTimeoutSec, cTimeoutResolver)
@@ -892,6 +1038,7 @@ public class SftpStorage extends JavaFileStorageBase {
 				.addOption(SFTP_KEYPASSPHRASE_OPTION_NAME, isVaultKeyName(keyName) ? null : keyPassphrase, nonBlankStringResolver)
 				.addOption(SSH_CFG_KEX, kexAlgorithms, nonBlankStringResolver)
 				.addOption(SSH_CFG_SERVER_HOST_KEY, shkAlgorithms, nonBlankStringResolver)
+				.addOption(SFTP_TRANSPORT_OPTION_NAME, transport, nonBlankStringResolver)
 				.build();
 
 		return SftpUriCodec.buildFullPath(host, port, localPath, username, password, options);

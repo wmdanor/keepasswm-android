@@ -386,6 +386,36 @@ namespace keepass2android
         MergeUnmergedCopies(cachingFileStorage, ioc);
         ThrowIfInterrupted();
 
+        // Fast path for storages providing an authoritative remote SHA-256 (e.g. kpwm-sync-v1):
+        // skip downloading the full encrypted .kdbx when remoteStat.Sha256 == baseVersionHash && !HasLocalChanges.
+        if (!cachingFileStorage.HasLocalChanges(ioc)
+            && !_app.HasPendingOrFailedSave(ioc)
+            && cachingFileStorage.TryGetRemoteSha256Fast(ioc, out string fastRemoteHash, out bool remoteExists))
+        {
+          ThrowIfInterrupted();
+          if (!remoteExists)
+          {
+            RemoteFileMissing = true;
+            LastSyncException = new FileNotFoundException("Remote vault not found.");
+            Kp2aLog.Log("Checking for file change (fast stat): file not found");
+            AskToRestoreRemoteFile(cachingFileStorage, ioc, retriesLeft);
+            return;
+          }
+
+          RemoteFileMissing = false;
+          ObservedRemoteHash = fastRemoteHash;
+          string fastBaseVersionHash = cachingFileStorage.GetBaseVersionHash(ioc);
+          Kp2aLog.Log("Checking for file change (fast stat). Current hash = " + fastRemoteHash + ", baseVersionHash = " + fastBaseVersionHash);
+          if (!string.IsNullOrEmpty(fastRemoteHash)
+              && string.Equals(fastBaseVersionHash, fastRemoteHash, StringComparison.OrdinalIgnoreCase))
+          {
+            ForgetAnswerIfAllIsReadable();
+            CompleteSyncSuccess();
+            Finish(true, _app.GetResourceString(UiStringKey.FilesInSync));
+            return;
+          }
+        }
+
         //download file from remote location and calculate hash:
         StatusLogger.UpdateSubMessage(_app.GetResourceString(UiStringKey.DownloadingRemoteFile));
         string hash;

@@ -276,6 +276,12 @@
     <string name="modern_sftp_no_keys_warning">No SSH Key entries with an attached private key were found in this vault yet.</string>
     <string name="modern_sftp_link_and_sync">Link &amp; Sync</string>
     <string name="modern_sftp_linked_notice">Linked to SFTP sync. Starting synchronization…</string>
+    <string name="modern_sftp_transport_label">Sync Transport</string>
+    <string name="modern_sftp_transport_sftp">Plain SFTP (standard SSH server)</string>
+    <string name="modern_sftp_transport_kpwm_sync">KeePassWM Sync Server (SSH)</string>
+    <string name="modern_sftp_vault_name_label">Vault Filename (.kdbx)</string>
+    <string name="modern_sftp_vault_name_hint">personal.kdbx</string>
+    <string name="modern_sftp_kpwm_sync_linked_notice">Linked to KeePassWM Sync Server. Starting synchronization…</string>
 
     <!-- Verified In-App GitHub Releases Updater & Previews -->
     <string name="modern_updates_card_title">App Updates &amp; Previews</string>

@@ -17,8 +17,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
 using Android.Content;
-using Java.Nio.FileNio;
+using KeePassLib.KeepasswmCore;
 using KeePassLib.Serialization;
 using KeePassLib.Utility;
 #if !EXCLUDE_JAVAFILESTORAGE
@@ -52,16 +54,20 @@ namespace keepass2android.Io
     }
   }
 
-  public class SftpFileStorage : JavaFileStorage, IConditionalReplace
+  public class SftpFileStorage : JavaFileStorage, IConditionalReplace, IAuthoritativeRemoteHashStorage
   {
     public static Func<string, string, int, string, IReadOnlyList<VaultSshIdentityMaterial>>? VaultIdentityResolver { get; set; }
     public static Func<bool>? IsVaultUnlockedForSftp { get; set; }
 
     public static bool IsVaultKeyPath(IOConnectionInfo? ioc) => SftpVaultKeyPath.IsVaultKeyPath(ioc?.Path);
+    public static bool IsKpwmSyncPath(IOConnectionInfo? ioc) => KpwmSyncUriHelper.TryIsKpwmSyncPath(ioc?.Path);
+
+    private readonly Context _appContext;
 
     public SftpFileStorage(Context ctx, IKp2aApp app, bool debugEnabled) :
         base(new Keepass2android.Javafilestorage.SftpStorage(ctx.ApplicationContext), app)
     {
+      _appContext = ctx.ApplicationContext ?? ctx;
       var storage = BaseStorage;
       if (storage != null)
       {
@@ -90,6 +96,37 @@ namespace keepass2android.Io
       }
     }
 
+    private string GetSyncTempDir()
+    {
+      string baseCache = _appContext.CacheDir?.AbsolutePath ?? Path.GetTempPath();
+      string dir = Path.Combine(baseCache, "kpwm-sync");
+      Directory.CreateDirectory(dir);
+      return dir;
+    }
+
+    public Keepass2android.Javafilestorage.SshExecSession OpenSyncExecSession(
+        IOConnectionInfo ioc,
+        bool allowInteractivePrompt)
+    {
+      if (ioc == null)
+        throw new ArgumentNullException(nameof(ioc));
+      string path = IocToPath(ioc);
+      if (!KpwmSyncUriHelper.IsKpwmSyncPath(path))
+        throw new ArgumentException("Sync exec session requires transport=kpwm-sync-v1.");
+
+      try
+      {
+        var session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt);
+        if (session == null)
+          throw new IOException("Failed to open SSH exec sync session.");
+        return session;
+      }
+      catch (Java.Lang.Exception e)
+      {
+        throw LogAndConvertJavaException(e);
+      }
+    }
+
     public override bool UserShouldBackup
     {
       get { return true; }
@@ -97,15 +134,283 @@ namespace keepass2android.Io
 
     public bool SupportsConditionalReplace => true;
 
+    public bool SupportsAuthoritativeRemoteHash(IOConnectionInfo ioc)
+    {
+      return KpwmSyncUriHelper.TryIsKpwmSyncPath(ioc?.Path);
+    }
+
+    public bool TryGetAuthoritativeRemoteSha256(IOConnectionInfo ioc, out string? sha256Hex, out bool exists)
+    {
+      string path = IocToPath(ioc);
+      if (!KpwmSyncUriHelper.IsKpwmSyncPath(path))
+      {
+        sha256Hex = null;
+        exists = false;
+        return false;
+      }
+
+      SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+      {
+        await client.HelloAsync().ConfigureAwait(false);
+        return await client.StatAsync(vault).ConfigureAwait(false);
+      });
+
+      exists = stat.Exists;
+      sha256Hex = stat.Exists ? stat.Sha256HexUpper : null;
+      return true;
+    }
+
+    public override string? GetCurrentFileVersionFast(IOConnectionInfo ioc)
+    {
+      string path = IocToPath(ioc);
+      if (KpwmSyncUriHelper.IsKpwmSyncPath(path))
+      {
+        SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+        {
+          await client.HelloAsync().ConfigureAwait(false);
+          return await client.StatAsync(vault).ConfigureAwait(false);
+        });
+        return stat.Exists ? stat.Sha256HexUpper : null;
+      }
+
+      return base.GetCurrentFileVersionFast(ioc);
+    }
+
+    public override Stream OpenFileForRead(IOConnectionInfo ioc)
+    {
+      string path = IocToPath(ioc);
+      if (KpwmSyncUriHelper.IsKpwmSyncPath(path))
+      {
+        string tempDir = GetSyncTempDir();
+        return RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+        {
+          await client.HelloAsync().ConfigureAwait(false);
+          return (Stream)await client.GetToTempFileAsync(vault, tempDir).ConfigureAwait(false);
+        });
+      }
+
+      return base.OpenFileForRead(ioc);
+    }
+
     public bool ReplaceIfUnchanged(IOConnectionInfo ioc, byte[] data, string expectedHash)
     {
+      string path = IocToPath(ioc);
+      if (KpwmSyncUriHelper.IsKpwmSyncPath(path))
+      {
+        if (data == null)
+          throw new ArgumentNullException(nameof(data));
+
+        byte[]? expectedSha256Bytes = ParseExpectedSha256(expectedHash);
+        KpwmSyncPutResult result = RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+        {
+          await client.HelloAsync().ConfigureAwait(false);
+          using var source = new MemoryStream(data, writable: false);
+          return await client.PutFromStreamAsync(vault, source, data.Length, expectedSha256Bytes).ConfigureAwait(false);
+        });
+        return result.Outcome == KpwmSyncPutOutcome.Replaced;
+      }
+
       try
       {
-        return BaseStorage!.ReplaceFile(IocToPath(ioc), data, expectedHash);
+        return BaseStorage!.ReplaceFile(path, data, expectedHash);
       }
       catch (Java.Lang.Exception e)
       {
         throw LogAndConvertJavaException(e);
+      }
+    }
+
+    public override IWriteTransaction OpenWriteTransaction(IOConnectionInfo ioc, bool useFileTransaction)
+    {
+      string path = IocToPath(ioc);
+      if (KpwmSyncUriHelper.IsKpwmSyncPath(path))
+      {
+        return new KpwmSyncWriteTransaction(this, ioc, GetSyncTempDir());
+      }
+
+      return base.OpenWriteTransaction(ioc, useFileTransaction);
+    }
+
+    public override FileDescription GetFileDescription(IOConnectionInfo ioc)
+    {
+      string path = IocToPath(ioc);
+      if (KpwmSyncUriHelper.IsKpwmSyncPath(path))
+      {
+        if (!KpwmSyncUriHelper.TryExtractVaultName(path, out string vaultName, out string? error))
+          throw new ArgumentException(error ?? "Invalid vault name.");
+
+        SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+        {
+          await client.HelloAsync().ConfigureAwait(false);
+          return await client.StatAsync(vault).ConfigureAwait(false);
+        });
+
+        if (!stat.Exists)
+          throw new FileNotFoundException("Remote vault not found.");
+
+        return new FileDescription
+        {
+          CanRead = true,
+          CanWrite = true,
+          DisplayName = vaultName,
+          IsDirectory = false,
+          LastModified = DateTimeOffset.FromUnixTimeSeconds(stat.Mtime).UtcDateTime,
+          Path = path,
+          SizeInBytes = (long)Math.Min(stat.Size, (ulong)long.MaxValue),
+        };
+      }
+
+      return base.GetFileDescription(ioc);
+    }
+
+    public override IEnumerable<FileDescription> ListContents(IOConnectionInfo ioc)
+    {
+      if (KpwmSyncUriHelper.IsKpwmSyncPath(IocToPath(ioc)))
+        throw new NotSupportedException("Directory listing is not supported by KeePassWM Sync Server (kpwm-sync-v1).");
+
+      return base.ListContents(ioc);
+    }
+
+    public override void CreateDirectory(IOConnectionInfo ioc, string newDirName)
+    {
+      if (KpwmSyncUriHelper.IsKpwmSyncPath(IocToPath(ioc)))
+        throw new NotSupportedException("Creating directories is not supported by KeePassWM Sync Server (kpwm-sync-v1).");
+
+      base.CreateDirectory(ioc, newDirName);
+    }
+
+    public override void Delete(IOConnectionInfo ioc)
+    {
+      if (KpwmSyncUriHelper.IsKpwmSyncPath(IocToPath(ioc)))
+        throw new NotSupportedException("Deleting vaults is not supported by KeePassWM Sync Server (kpwm-sync-v1).");
+
+      base.Delete(ioc);
+    }
+
+    private static byte[]? ParseExpectedSha256(string? expectedHash)
+    {
+      if (string.IsNullOrEmpty(expectedHash) || string.Equals(expectedHash, IConditionalReplace.NoFile, StringComparison.Ordinal))
+        return null;
+
+      if (expectedHash.Length != 64)
+        throw new ArgumentException("Expected SHA-256 hash must be 64 hexadecimal characters.");
+
+      byte[] bytes = Convert.FromHexString(expectedHash);
+      if (bytes.Length != 32)
+        throw new ArgumentException("Expected SHA-256 hash must decode to 32 bytes.");
+      return bytes;
+    }
+
+    private T RunSyncOperation<T>(
+        IOConnectionInfo ioc,
+        bool allowInteractivePrompt,
+        Func<KpwmSyncClient, string, Task<T>> action)
+    {
+      string path = IocToPath(ioc);
+      if (!KpwmSyncUriHelper.TryExtractVaultName(path, out string vaultName, out string? err))
+        throw new ArgumentException(err ?? "Invalid sync vault filename.");
+
+      try
+      {
+        return Task.Run(async () =>
+        {
+          using var session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt);
+          if (session == null || session.InputStream == null || session.OutputStream == null)
+            throw new IOException("Failed to open SSH exec sync streams.");
+
+          using var client = new KpwmSyncClient(
+              session.InputStream,
+              session.OutputStream,
+              onAbortClose: () => session.Close(),
+              leaveOpen: true);
+
+          return await action(client, vaultName).ConfigureAwait(false);
+        }).GetAwaiter().GetResult();
+      }
+      catch (Java.Lang.Exception e)
+      {
+        throw LogAndConvertJavaException(e);
+      }
+      catch (Exception e) when (e.InnerException is Java.Lang.Exception javaInner)
+      {
+        throw LogAndConvertJavaException(javaInner);
+      }
+    }
+
+    private sealed class KpwmSyncWriteTransaction : IWriteTransaction
+    {
+      private readonly SftpFileStorage _storage;
+      private readonly IOConnectionInfo _ioc;
+      private readonly string _tempPath;
+      private FileStream? _stream;
+      private bool _disposed;
+
+      public KpwmSyncWriteTransaction(SftpFileStorage storage, IOConnectionInfo ioc, string tempDir)
+      {
+        _storage = storage;
+        _ioc = ioc;
+        _tempPath = Path.Combine(tempDir, $"kpwm-put-{Guid.NewGuid():N}.tmp");
+      }
+
+      public Stream OpenFile()
+      {
+        var options = new FileStreamOptions
+        {
+          Mode = FileMode.CreateNew,
+          Access = FileAccess.ReadWrite,
+          Share = FileShare.None,
+          BufferSize = KpwmSyncProtocol.StreamChunkBytes,
+        };
+        if (!OperatingSystem.IsWindows())
+          options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        _stream = new FileStream(_tempPath, options);
+        return _stream;
+      }
+
+      public void CommitWrite()
+      {
+        if (_stream != null)
+        {
+          _stream.Flush();
+          _stream.Dispose();
+          _stream = null;
+        }
+
+        var fileInfo = new FileInfo(_tempPath);
+        if (!fileInfo.Exists || fileInfo.Length == 0)
+          throw new IOException("No vault payload was written to the sync write transaction.");
+
+        long length = fileInfo.Length;
+        KpwmSyncPutResult result = _storage.RunSyncOperation(_ioc, allowInteractivePrompt: true, async (client, vault) =>
+        {
+          await client.HelloAsync().ConfigureAwait(false);
+          SyncVaultStat current = await client.StatAsync(vault).ConfigureAwait(false);
+          byte[]? expectedSha256 = current.Exists ? current.GetSha256Bytes() : null;
+
+          using var readStream = new FileStream(_tempPath, FileMode.Open, FileAccess.Read, FileShare.None, KpwmSyncProtocol.StreamChunkBytes);
+          return await client.PutFromStreamAsync(vault, readStream, length, expectedSha256).ConfigureAwait(false);
+        });
+
+        if (result.Outcome == KpwmSyncPutOutcome.ChangedOnServer)
+          throw new SourceFileChangedException();
+      }
+
+      public void Dispose()
+      {
+        if (_disposed)
+          return;
+        _disposed = true;
+        try { _stream?.Dispose(); } catch { }
+        _stream = null;
+        try
+        {
+          if (File.Exists(_tempPath))
+            File.Delete(_tempPath);
+        }
+        catch
+        {
+        }
       }
     }
 
