@@ -414,7 +414,8 @@ namespace keepass2android.modern.Core
           continue;
         }
 
-        int clauseLimit = FindUrlClauseLimit(text, hostEnd);
+        bool inSingleQuote = credStart > floor && text[credStart - 1] == '\'';
+        int clauseLimit = FindUrlClauseLimit(text, hostEnd, inSingleQuote);
         int credEnd = FindUrlEndWithinClause(text, hostEnd, clauseLimit, initialEnd: hostEnd);
 
         sb.Append(text, emitted, credStart - emitted);
@@ -518,9 +519,15 @@ namespace keepass2android.modern.Core
           || c == '}';
     }
 
-    private static int FindUrlClauseLimit(string text, int start)
+    private static int FindUrlClauseLimit(string text, int start, bool inSingleQuote = false)
     {
       int limit = FindNextSeparateUrlLimit(text, start);
+      if (inSingleQuote)
+      {
+        int quotedClose = FindQuotedUrlClose(text, start, '\'');
+        if (quotedClose >= start)
+          limit = Math.Min(limit, quotedClose);
+      }
 
       int parenDepth = 0;
       int braceDepth = 0;
@@ -528,8 +535,6 @@ namespace keepass2android.modern.Core
       {
         char c = text[i];
         if (c == '"' || c == '<' || c == '>')
-          return i;
-        if (c == '\'' && (i + 1 >= limit || IsQuoteCloseBoundary(text[i + 1])))
           return i;
         if (c == '(')
         {

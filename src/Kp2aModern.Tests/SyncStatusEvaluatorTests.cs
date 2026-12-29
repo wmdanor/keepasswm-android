@@ -573,5 +573,36 @@ namespace Kp2aModern.Tests
       Assert.StartsWith("Error [remote location] ", hugeSanitized, StringComparison.Ordinal);
       Assert.True(hugeSanitized.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
     }
+
+    [Fact]
+    public void SanitizeStatusMessage_RedactsUnquotedUrlsWithApostropheBeforeDelimitersAndQuotedBareCreds()
+    {
+      // Unquoted URL with apostrophe followed by space in folder path and query token
+      string usersVault = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error https://user:pw@cloud.example/dav/Users' Vault/db.kdbx?token=SECRET");
+      Assert.Equal("Error [remote location]", usersVault);
+      Assert.DoesNotContain("Vault", usersVault, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("SECRET", usersVault, StringComparison.Ordinal);
+
+      // Unquoted URL with apostrophe followed by semicolon/comma/question/paren in query string
+      string querySemi = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error https://cloud.example/db.kdbx?token=a';secret=TOPSECRET");
+      Assert.Equal("Error [remote location]", querySemi);
+      Assert.DoesNotContain("TOPSECRET", querySemi, StringComparison.Ordinal);
+
+      // Unquoted URL with apostrophe followed by space inside password
+      string passApostrophe = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Connect failed: sftp://alice:my secret' word@vault.example/db.kdbx");
+      Assert.Equal("Connect failed: [remote location]", passApostrophe);
+      Assert.DoesNotContain("secret", passApostrophe, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("word", passApostrophe, StringComparison.OrdinalIgnoreCase);
+
+      // Single-quoted bare credentials preserve enclosing quotes while redacting apostrophe passwords/paths
+      string quotedBare = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed for 'alice:o'brien@vault.example.test/Users' Vault/db.kdbx': 401");
+      Assert.Equal("Auth failed for '[remote location]': 401", quotedBare);
+      Assert.DoesNotContain("brien", quotedBare, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("Vault", quotedBare, StringComparison.OrdinalIgnoreCase);
+    }
   }
 }

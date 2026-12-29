@@ -1154,10 +1154,8 @@ namespace keepass2android.modern
       if (_isActivityResumed && !App.Kp2a.QuickLocked)
       {
         RegisterNetworkCallback();
-        if (!ModernSyncStatusTracker.ConsumeSuppressNextResumeAutoSync(App.Kp2a.CurrentDb?.Ioc))
-        {
-          TryTriggerAutoSync(AutoSyncTriggerReason.Resume);
-        }
+        bool suppressBackgroundResume = ModernSyncStatusTracker.ConsumeSuppressNextResumeAutoSync(App.Kp2a.CurrentDb?.Ioc);
+        TryTriggerAutoSync(AutoSyncTriggerReason.Resume, suppressBackgroundResume: suppressBackgroundResume);
         if (App.Kp2a.OpenDatabases.Skip(1).Any()
             && !App.Kp2a.OfflineMode
             && _activeVaultActionDialog?.IsShowing != true
@@ -1537,7 +1535,7 @@ namespace keepass2android.modern
       public override void OnAvailable(Android.Net.Network network)
       {
         base.OnAvailable(network);
-        if (_unregistered)
+        if (_unregistered || network == null)
           return;
 
         if (_activityRef.TryGetTarget(out var activity))
@@ -1553,7 +1551,7 @@ namespace keepass2android.modern
       public override void OnCapabilitiesChanged(Android.Net.Network network, Android.Net.NetworkCapabilities networkCapabilities)
       {
         base.OnCapabilitiesChanged(network, networkCapabilities);
-        if (_unregistered)
+        if (_unregistered || network == null || networkCapabilities == null)
           return;
 
         bool hasInternet = networkCapabilities.HasCapability(Android.Net.NetCapability.Internet);
@@ -1567,7 +1565,7 @@ namespace keepass2android.modern
       public override void OnLost(Android.Net.Network network)
       {
         base.OnLost(network);
-        if (!_unregistered)
+        if (!_unregistered && network != null)
         {
           _transitionTracker.OnNetworkLost(GetNetworkId(network));
         }
@@ -1584,7 +1582,7 @@ namespace keepass2android.modern
     }
 #endif
 
-    private void TryTriggerAutoSync(AutoSyncTriggerReason reason)
+    private void TryTriggerAutoSync(AutoSyncTriggerReason reason, bool suppressBackgroundResume = false)
     {
       var db = App.Kp2a.CurrentDb;
       if (db == null || IsFinishing || IsDestroyed || !_isActivityResumed)
@@ -1646,7 +1644,7 @@ namespace keepass2android.modern
         IsSyncing = ModernSyncStatusTracker.IsSyncing(db),
         IsCachedRemoteStorage = isCachedRemoteStorage,
         IsOfflineMode = App.Kp2a.OfflineMode,
-        SyncInBackgroundEnabled = App.Kp2a.SyncInBackgroundPreference,
+        SyncInBackgroundEnabled = !suppressBackgroundResume && App.Kp2a.SyncInBackgroundPreference,
         WifiOnlyEnabled = wifiOnlyEnabled,
         IsAllowedNetwork = isAllowedNetwork,
         HasNetworkConnectivity = hasNetworkConnectivity,
