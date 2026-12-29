@@ -647,5 +647,86 @@ namespace KeePassLibTests
       await Assert.ThrowsAnyAsync<OperationCanceledException>(() => subTask.WaitAsync(TimeSpan.FromSeconds(3)));
       Assert.True(aborted);
     }
+
+    [Fact]
+    public async Task Subscribe_StalledHelloHandshake_TriggersWatchdogTimeoutAndAbortsSession()
+    {
+      using var pipe = new BlockingPipeStream(); // Never sends HelloOk
+      using var clientToServer = new MemoryStream();
+      bool aborted = false;
+
+      using var client = new KpwmSyncClient(
+          pipe,
+          clientToServer,
+          onAbortClose: () =>
+          {
+            aborted = true;
+            pipe.CompleteWrite();
+          });
+
+      await Assert.ThrowsAsync<TimeoutException>(() =>
+          client.SubscribeAsync(
+              "personal.kdbx",
+              onInitialStat: _ => Task.CompletedTask,
+              onChanged: _ => Task.CompletedTask,
+              heartbeatTimeout: TimeSpan.FromMilliseconds(200)));
+
+      Assert.True(aborted);
+      Assert.True(client.IsSessionAborted);
+    }
+
+    [Fact]
+    public async Task GetToStream_HeaderReadEof_AbortsSessionImmediately()
+    {
+      using var serverToClient = new MemoryStream(Array.Empty<byte>());
+      using var clientToServer = new MemoryStream();
+      bool aborted = false;
+
+      using var client = new KpwmSyncClient(serverToClient, clientToServer, onAbortClose: () => aborted = true);
+      await Assert.ThrowsAsync<EndOfStreamException>(() => client.GetToStreamAsync("personal.kdbx", new MemoryStream()));
+      Assert.True(aborted);
+      Assert.True(client.IsSessionAborted);
+    }
+
+    [Fact]
+    public async Task Ping_MismatchedIdError_AbortsSession()
+    {
+      using var serverToClient = new MemoryStream();
+      serverToClient.Write(TestServerFrameBuilder.Error(999, 1, "bad request"));
+      serverToClient.Position = 0;
+
+      using var clientToServer = new MemoryStream();
+      bool aborted = false;
+
+      using var client = new KpwmSyncClient(serverToClient, clientToServer, onAbortClose: () => aborted = true);
+      await Assert.ThrowsAsync<KpwmSyncServerException>(() => client.PingAsync());
+      Assert.True(aborted);
+      Assert.True(client.IsSessionAborted);
+    }
+
+    [Fact]
+    public async Task Subscribe_CallbackException_AbortsSession()
+    {
+      byte[] sha = SHA256.HashData(MakeValidKdbx(64));
+      using var serverToClient = new MemoryStream();
+      serverToClient.Write(TestServerFrameBuilder.HelloOk(1, 1, "keepasswm-server/0.1.0", 67_108_864UL));
+      serverToClient.Write(TestServerFrameBuilder.StatOk(2, false));
+      serverToClient.Write(TestServerFrameBuilder.ChangedEvent("personal.kdbx", true, sha, 64UL, 1_770_000_000L));
+      serverToClient.Position = 0;
+
+      using var clientToServer = new MemoryStream();
+      bool aborted = false;
+
+      using var client = new KpwmSyncClient(serverToClient, clientToServer, onAbortClose: () => aborted = true);
+      await Assert.ThrowsAsync<InvalidOperationException>(() =>
+          client.SubscribeAsync(
+              "personal.kdbx",
+              onInitialStat: _ => Task.CompletedTask,
+              onChanged: _ => throw new InvalidOperationException("boom"),
+              heartbeatTimeout: TimeSpan.FromSeconds(5)));
+
+      Assert.True(aborted);
+      Assert.True(client.IsSessionAborted);
+    }
   }
 }

@@ -165,112 +165,118 @@ namespace keepass2android.modern
       CancellationToken ct = loopCts.Token;
       int backoffAttempt = 0;
 
-      if (!KpwmSyncUriHelper.TryExtractVaultName(ioc.Path, out string vaultName, out _))
+      try
       {
-        ClearLoopIfCurrent(loopCts);
-        return;
-      }
+        if (!KpwmSyncUriHelper.TryExtractVaultName(ioc.Path, out string vaultName, out _))
+          return;
 
-      while (!ct.IsCancellationRequested)
-      {
-        if (!IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
-          break;
-
-        SftpFileStorage? sftpStorage = App.Kp2a.FileStorages.OfType<SftpFileStorage>().FirstOrDefault();
-        if (sftpStorage == null)
-          break;
-
-        Keepass2android.Javafilestorage.SshExecSession? session = null;
-        try
+        while (!ct.IsCancellationRequested)
         {
-          session = sftpStorage.OpenSyncExecSession(ioc, allowInteractivePrompt: false);
-          SetActiveSessionIfCurrent(loopCts, session);
-
-          if (ct.IsCancellationRequested || !IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
-          {
-            session.Close();
-            break;
-          }
-
-          using var client = new KpwmSyncClient(
-              session.InputStream!,
-              session.OutputStream!,
-              onAbortClose: () => session.Close(),
-              leaveOpen: true);
-
-          await client.SubscribeAsync(
-              vaultName,
-              onInitialStat: stat =>
-              {
-                backoffAttempt = 0;
-                HandleRemoteStat(activity, db, ioc, stat, isInitialStat: true, isActivityResumed, isNetworkAllowed);
-                return Task.CompletedTask;
-              },
-              onChanged: stat =>
-              {
-                backoffAttempt = 0;
-                HandleRemoteStat(activity, db, ioc, stat, isInitialStat: false, isActivityResumed, isNetworkAllowed);
-                return Task.CompletedTask;
-              },
-              onHeartbeat: () =>
-              {
-                backoffAttempt = 0;
-                return Task.CompletedTask;
-              },
-              heartbeatTimeout: KpwmSyncClient.DefaultHeartbeatTimeout,
-              ct: ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-          break;
-        }
-        catch (Exception ex)
-        {
-          if (ct.IsCancellationRequested || !IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
+          if (!IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
             break;
 
-          Kp2aLog.Log($"kpwm-sync-v1 push stream stopped: {ex.GetType().Name}");
-
-          if (SyncPushBackoffPolicy.IsTerminalPushError(ex))
-          {
-            ModernSyncStatusTracker.ReportError(
-                ioc,
-                SyncStatusEvaluator.SanitizeStatusMessage(ex.Message),
-                ex);
+          SftpFileStorage? sftpStorage = App.Kp2a.FileStorages.OfType<SftpFileStorage>().FirstOrDefault();
+          if (sftpStorage == null)
             break;
-          }
 
-          if (backoffAttempt >= 2)
-          {
-            ModernSyncStatusTracker.ReportError(
-                ioc,
-                SyncStatusEvaluator.SanitizeStatusMessage(ex.Message),
-                ex);
-          }
-
-          int delayMs = SyncPushBackoffPolicy.ComputeSecureJitteredDelayMs(backoffAttempt);
-          backoffAttempt++;
+          Keepass2android.Javafilestorage.SshExecSession? session = null;
           try
           {
-            await Task.Delay(delayMs, ct).ConfigureAwait(false);
+            session = sftpStorage.OpenSyncExecSession(ioc, allowInteractivePrompt: false);
+            SetActiveSessionIfCurrent(loopCts, session);
+
+            if (ct.IsCancellationRequested || !IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
+            {
+              session.Close();
+              break;
+            }
+
+            using var client = new KpwmSyncClient(
+                session.InputStream!,
+                session.OutputStream!,
+                onAbortClose: () => session.Close(),
+                leaveOpen: true);
+
+            await client.SubscribeAsync(
+                vaultName,
+                onInitialStat: stat =>
+                {
+                  backoffAttempt = 0;
+                  HandleRemoteStat(activity, db, ioc, stat, isInitialStat: true, isActivityResumed, isNetworkAllowed);
+                  return Task.CompletedTask;
+                },
+                onChanged: stat =>
+                {
+                  backoffAttempt = 0;
+                  HandleRemoteStat(activity, db, ioc, stat, isInitialStat: false, isActivityResumed, isNetworkAllowed);
+                  return Task.CompletedTask;
+                },
+                onHeartbeat: () =>
+                {
+                  backoffAttempt = 0;
+                  return Task.CompletedTask;
+                },
+                heartbeatTimeout: KpwmSyncClient.DefaultHeartbeatTimeout,
+                ct: ct).ConfigureAwait(false);
           }
-          catch (OperationCanceledException)
+          catch (OperationCanceledException) when (ct.IsCancellationRequested)
           {
             break;
           }
-        }
-        finally
-        {
-          ClearActiveSessionIfMatches(session);
-          if (session != null)
+          catch (Exception ex)
           {
-            try { session.Close(); } catch { }
-            try { session.Dispose(); } catch { }
+            if (ct.IsCancellationRequested || !IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
+              break;
+
+            Kp2aLog.Log($"kpwm-sync-v1 push stream stopped: {ex.GetType().Name}");
+
+            if (SyncPushBackoffPolicy.IsTerminalPushError(ex))
+            {
+              ModernSyncStatusTracker.ReportError(
+                  ioc,
+                  SyncStatusEvaluator.SanitizeStatusMessage(ex.Message),
+                  ex);
+              break;
+            }
+
+            if (backoffAttempt >= 2)
+            {
+              ModernSyncStatusTracker.ReportError(
+                  ioc,
+                  SyncStatusEvaluator.SanitizeStatusMessage(ex.Message),
+                  ex);
+            }
+
+            int delayMs = SyncPushBackoffPolicy.ComputeSecureJitteredDelayMs(backoffAttempt);
+            backoffAttempt++;
+            try
+            {
+              await Task.Delay(delayMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+              break;
+            }
+          }
+          finally
+          {
+            ClearActiveSessionIfMatches(session);
+            if (session != null)
+            {
+              try { session.Close(); } catch { }
+              try { session.Dispose(); } catch { }
+            }
           }
         }
       }
-
-      ClearLoopIfCurrent(loopCts);
+      catch (Exception ex)
+      {
+        Kp2aLog.Log($"kpwm-sync-v1 push loop exited: {ex.GetType().Name}");
+      }
+      finally
+      {
+        ClearLoopIfCurrent(loopCts);
+      }
     }
 
     private void HandleRemoteStat(

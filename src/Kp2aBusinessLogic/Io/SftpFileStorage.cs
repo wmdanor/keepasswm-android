@@ -139,6 +139,9 @@ namespace keepass2android.Io
       return KpwmSyncUriHelper.TryIsKpwmSyncPath(ioc?.Path);
     }
 
+    private static readonly TimeSpan SyncMetadataTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan SyncTransferTimeout = TimeSpan.FromSeconds(120);
+
     public bool TryGetAuthoritativeRemoteSha256(IOConnectionInfo ioc, out string? sha256Hex, out bool exists)
     {
       string path = IocToPath(ioc);
@@ -149,10 +152,10 @@ namespace keepass2android.Io
         return false;
       }
 
-      SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+      SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, SyncMetadataTimeout, async (client, vault, ct) =>
       {
-        await client.HelloAsync().ConfigureAwait(false);
-        return await client.StatAsync(vault).ConfigureAwait(false);
+        await client.HelloAsync(ct).ConfigureAwait(false);
+        return await client.StatAsync(vault, ct).ConfigureAwait(false);
       });
 
       exists = stat.Exists;
@@ -165,10 +168,10 @@ namespace keepass2android.Io
       string path = IocToPath(ioc);
       if (KpwmSyncUriHelper.IsKpwmSyncPath(path))
       {
-        SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+        SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, SyncMetadataTimeout, async (client, vault, ct) =>
         {
-          await client.HelloAsync().ConfigureAwait(false);
-          return await client.StatAsync(vault).ConfigureAwait(false);
+          await client.HelloAsync(ct).ConfigureAwait(false);
+          return await client.StatAsync(vault, ct).ConfigureAwait(false);
         });
         return stat.Exists ? stat.Sha256HexUpper : null;
       }
@@ -182,10 +185,10 @@ namespace keepass2android.Io
       if (KpwmSyncUriHelper.IsKpwmSyncPath(path))
       {
         string tempDir = GetSyncTempDir();
-        return RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+        return RunSyncOperation(ioc, allowInteractivePrompt: true, SyncTransferTimeout, async (client, vault, ct) =>
         {
-          await client.HelloAsync().ConfigureAwait(false);
-          return (Stream)await client.GetToTempFileAsync(vault, tempDir).ConfigureAwait(false);
+          await client.HelloAsync(ct).ConfigureAwait(false);
+          return (Stream)await client.GetToTempFileAsync(vault, tempDir, ct).ConfigureAwait(false);
         });
       }
 
@@ -201,11 +204,11 @@ namespace keepass2android.Io
           throw new ArgumentNullException(nameof(data));
 
         byte[]? expectedSha256Bytes = ParseExpectedSha256(expectedHash);
-        KpwmSyncPutResult result = RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+        KpwmSyncPutResult result = RunSyncOperation(ioc, allowInteractivePrompt: true, SyncTransferTimeout, async (client, vault, ct) =>
         {
-          await client.HelloAsync().ConfigureAwait(false);
+          await client.HelloAsync(ct).ConfigureAwait(false);
           using var source = new MemoryStream(data, writable: false);
-          return await client.PutFromStreamAsync(vault, source, data.Length, expectedSha256Bytes).ConfigureAwait(false);
+          return await client.PutFromStreamAsync(vault, source, data.Length, expectedSha256Bytes, ct).ConfigureAwait(false);
         });
         return result.Outcome == KpwmSyncPutOutcome.Replaced;
       }
@@ -239,14 +242,19 @@ namespace keepass2android.Io
         if (!KpwmSyncUriHelper.TryExtractVaultName(path, out string vaultName, out string? error))
           throw new ArgumentException(error ?? "Invalid vault name.");
 
-        SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, async (client, vault) =>
+        SyncVaultStat stat = RunSyncOperation(ioc, allowInteractivePrompt: true, SyncMetadataTimeout, async (client, vault, ct) =>
         {
-          await client.HelloAsync().ConfigureAwait(false);
-          return await client.StatAsync(vault).ConfigureAwait(false);
+          await client.HelloAsync(ct).ConfigureAwait(false);
+          return await client.StatAsync(vault, ct).ConfigureAwait(false);
         });
 
         if (!stat.Exists)
           throw new FileNotFoundException("Remote vault not found.");
+
+        long clampedMtime = Math.Clamp(
+            stat.Mtime,
+            DateTimeOffset.MinValue.ToUnixTimeSeconds(),
+            DateTimeOffset.MaxValue.ToUnixTimeSeconds());
 
         return new FileDescription
         {
@@ -254,7 +262,7 @@ namespace keepass2android.Io
           CanWrite = true,
           DisplayName = vaultName,
           IsDirectory = false,
-          LastModified = DateTimeOffset.FromUnixTimeSeconds(stat.Mtime).UtcDateTime,
+          LastModified = DateTimeOffset.FromUnixTimeSeconds(clampedMtime).UtcDateTime,
           Path = path,
           SizeInBytes = (long)Math.Min(stat.Size, (ulong)long.MaxValue),
         };
@@ -304,19 +312,36 @@ namespace keepass2android.Io
     private T RunSyncOperation<T>(
         IOConnectionInfo ioc,
         bool allowInteractivePrompt,
-        Func<KpwmSyncClient, string, Task<T>> action)
+        TimeSpan timeout,
+        Func<KpwmSyncClient, string, System.Threading.CancellationToken, Task<T>> action)
     {
       string path = IocToPath(ioc);
       if (!KpwmSyncUriHelper.TryExtractVaultName(path, out string vaultName, out string? err))
         throw new ArgumentException(err ?? "Invalid sync vault filename.");
 
-      try
+      var cts = new System.Threading.CancellationTokenSource(timeout);
+      Keepass2android.Javafilestorage.SshExecSession? activeSession = null;
+      bool timedOut = false;
+
+      Task<T> opTask = Task.Run(async () =>
       {
-        return Task.Run(async () =>
+        try
         {
           using var session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt);
           if (session == null || session.InputStream == null || session.OutputStream == null)
             throw new IOException("Failed to open SSH exec sync streams.");
+
+          System.Threading.Volatile.Write(ref activeSession, session);
+          using System.Threading.CancellationTokenRegistration cancelReg = cts.Token.Register(() =>
+          {
+            try { session.Close(); } catch { }
+          });
+
+          if (cts.IsCancellationRequested)
+          {
+            session.Close();
+            cts.Token.ThrowIfCancellationRequested();
+          }
 
           using var client = new KpwmSyncClient(
               session.InputStream,
@@ -324,16 +349,56 @@ namespace keepass2android.Io
               onAbortClose: () => session.Close(),
               leaveOpen: true);
 
-          return await action(client, vaultName).ConfigureAwait(false);
-        }).GetAwaiter().GetResult();
+          return await action(client, vaultName, cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+          System.Threading.Volatile.Write(ref activeSession, null);
+        }
+      });
+
+      try
+      {
+        return opTask.GetAwaiter().GetResult();
+      }
+      catch (System.Threading.ThreadInterruptedException)
+      {
+        try { cts.Cancel(); } catch { }
+        try { System.Threading.Volatile.Read(ref activeSession)?.Close(); } catch { }
+        throw new Java.Lang.InterruptedException("Sync operation interrupted.");
+      }
+      catch (OperationCanceledException) when (cts.IsCancellationRequested)
+      {
+        timedOut = true;
+        throw new TimeoutException("Sync server operation timed out.");
       }
       catch (Java.Lang.Exception e)
       {
+        if (cts.IsCancellationRequested)
+        {
+          timedOut = true;
+          throw new TimeoutException("Sync server operation timed out.", e);
+        }
         throw LogAndConvertJavaException(e);
       }
       catch (Exception e) when (e.InnerException is Java.Lang.Exception javaInner)
       {
+        if (cts.IsCancellationRequested)
+        {
+          timedOut = true;
+          throw new TimeoutException("Sync server operation timed out.", e);
+        }
         throw LogAndConvertJavaException(javaInner);
+      }
+      finally
+      {
+        if (timedOut)
+        {
+          try { System.Threading.Volatile.Read(ref activeSession)?.Close(); } catch { }
+        }
+        _ = opTask.ContinueWith(
+            _ => { try { cts.Dispose(); } catch { } },
+            TaskContinuationOptions.ExecuteSynchronously);
       }
     }
 
@@ -372,8 +437,15 @@ namespace keepass2android.Io
       {
         if (_stream != null)
         {
-          _stream.Flush();
-          _stream.Dispose();
+          try
+          {
+            if (_stream.CanWrite)
+              _stream.Flush();
+          }
+          catch (ObjectDisposedException)
+          {
+          }
+          try { _stream.Dispose(); } catch { }
           _stream = null;
         }
 
@@ -382,14 +454,14 @@ namespace keepass2android.Io
           throw new IOException("No vault payload was written to the sync write transaction.");
 
         long length = fileInfo.Length;
-        KpwmSyncPutResult result = _storage.RunSyncOperation(_ioc, allowInteractivePrompt: true, async (client, vault) =>
+        KpwmSyncPutResult result = _storage.RunSyncOperation(_ioc, allowInteractivePrompt: true, SyncTransferTimeout, async (client, vault, ct) =>
         {
-          await client.HelloAsync().ConfigureAwait(false);
-          SyncVaultStat current = await client.StatAsync(vault).ConfigureAwait(false);
+          await client.HelloAsync(ct).ConfigureAwait(false);
+          SyncVaultStat current = await client.StatAsync(vault, ct).ConfigureAwait(false);
           byte[]? expectedSha256 = current.Exists ? current.GetSha256Bytes() : null;
 
           using var readStream = new FileStream(_tempPath, FileMode.Open, FileAccess.Read, FileShare.None, KpwmSyncProtocol.StreamChunkBytes);
-          return await client.PutFromStreamAsync(vault, readStream, length, expectedSha256).ConfigureAwait(false);
+          return await client.PutFromStreamAsync(vault, readStream, length, expectedSha256, ct).ConfigureAwait(false);
         });
 
         if (result.Outcome == KpwmSyncPutOutcome.ChangedOnServer)

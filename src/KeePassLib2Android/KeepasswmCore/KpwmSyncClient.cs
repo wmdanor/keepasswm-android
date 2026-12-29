@@ -406,7 +406,11 @@ namespace KeePassLib.KeepasswmCore
         SyncServerMessage msg = await ReadServerMessageAsync(ct).ConfigureAwait(false);
 
         if (msg.Kind == SyncServerMessageKind.Error)
+        {
+          if (msg.Id != id)
+            AbortSession();
           throw CreateServerException(msg);
+        }
 
         if (msg.Kind != SyncServerMessageKind.Pong || msg.Id != id)
         {
@@ -482,8 +486,21 @@ namespace KeePassLib.KeepasswmCore
       if (!encoded.Ok || encoded.FrameBytes == null)
         throw new KpwmSyncProtocolException(encoded.Error, "Failed to encode get request.");
 
-      await WriteFrameAndFlushAsync(encoded.FrameBytes, ct).ConfigureAwait(false);
-      SyncServerMessage msg = await ReadServerMessageAsync(ct).ConfigureAwait(false);
+      SyncServerMessage msg;
+      try
+      {
+        await WriteFrameAndFlushAsync(encoded.FrameBytes, ct).ConfigureAwait(false);
+        msg = await ReadServerMessageAsync(ct).ConfigureAwait(false);
+      }
+      catch (KpwmSyncException)
+      {
+        throw;
+      }
+      catch (Exception)
+      {
+        AbortSession();
+        throw;
+      }
 
       if (msg.Kind == SyncServerMessageKind.Error)
       {
@@ -760,65 +777,89 @@ namespace KeePassLib.KeepasswmCore
       // Ensure prompt cancellation unblocks synchronous/blocking underlying stream reads (e.g., JSch InputStream).
       using CancellationTokenRegistration cancelReg = ct.Register(AbortSession);
 
-      await HelloAsync(ct).ConfigureAwait(false);
-
-      ulong subId = NextRequestId();
-      SyncEncodeResult encodedSub = KeepasswmCoreClient.SyncEncodeSubscribe(subId, vault);
-      if (!encodedSub.Ok || encodedSub.FrameBytes == null)
-        throw new KpwmSyncProtocolException(encodedSub.Error, "Failed to encode subscribe request.");
-
-      await WriteFrameAndFlushAsync(encodedSub.FrameBytes, ct).ConfigureAwait(false);
-
-      SyncServerMessage initialMsg = await ReadWithWatchdogAsync(watchdogTimeout, ct).ConfigureAwait(false);
-      if (initialMsg.Kind == SyncServerMessageKind.Error)
+      try
       {
-        AbortSession();
-        throw CreateServerException(initialMsg);
-      }
-
-      if (initialMsg.Kind != SyncServerMessageKind.StatOk || initialMsg.Id != subId || initialMsg.Stat == null)
-      {
-        AbortSession();
-        throw new KpwmSyncProtocolException("unexpected_message", "Expected stat_ok response to subscribe request.");
-      }
-
-      if (onInitialStat != null)
-        await onInitialStat(initialMsg.Stat).ConfigureAwait(false);
-
-      while (!ct.IsCancellationRequested)
-      {
-        SyncServerMessage evt = await ReadWithWatchdogAsync(watchdogTimeout, ct).ConfigureAwait(false);
-
-        if (evt.Kind == SyncServerMessageKind.Changed)
+        using (var helloWatchdogCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-          if (!string.Equals(evt.Vault, vault, StringComparison.Ordinal) || evt.Stat == null)
+          helloWatchdogCts.CancelAfter(watchdogTimeout);
+          using CancellationTokenRegistration helloWatchdogReg = helloWatchdogCts.Token.Register(AbortSession);
+          try
+          {
+            await HelloAsync(helloWatchdogCts.Token).ConfigureAwait(false);
+          }
+          catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+          {
+            throw new OperationCanceledException(ct);
+          }
+          catch (Exception ex) when (!ct.IsCancellationRequested && helloWatchdogCts.IsCancellationRequested)
+          {
+            throw new TimeoutException("Sync server hello handshake timed out.", ex);
+          }
+        }
+
+        ulong subId = NextRequestId();
+        SyncEncodeResult encodedSub = KeepasswmCoreClient.SyncEncodeSubscribe(subId, vault);
+        if (!encodedSub.Ok || encodedSub.FrameBytes == null)
+          throw new KpwmSyncProtocolException(encodedSub.Error, "Failed to encode subscribe request.");
+
+        await WriteFrameAndFlushAsync(encodedSub.FrameBytes, ct).ConfigureAwait(false);
+
+        SyncServerMessage initialMsg = await ReadWithWatchdogAsync(watchdogTimeout, ct).ConfigureAwait(false);
+        if (initialMsg.Kind == SyncServerMessageKind.Error)
+        {
+          AbortSession();
+          throw CreateServerException(initialMsg);
+        }
+
+        if (initialMsg.Kind != SyncServerMessageKind.StatOk || initialMsg.Id != subId || initialMsg.Stat == null)
+        {
+          AbortSession();
+          throw new KpwmSyncProtocolException("unexpected_message", "Expected stat_ok response to subscribe request.");
+        }
+
+        if (onInitialStat != null)
+          await onInitialStat(initialMsg.Stat).ConfigureAwait(false);
+
+        while (!ct.IsCancellationRequested)
+        {
+          SyncServerMessage evt = await ReadWithWatchdogAsync(watchdogTimeout, ct).ConfigureAwait(false);
+
+          if (evt.Kind == SyncServerMessageKind.Changed)
+          {
+            if (!string.Equals(evt.Vault, vault, StringComparison.Ordinal) || evt.Stat == null)
+            {
+              AbortSession();
+              throw new KpwmSyncProtocolException(
+                  "unexpected_vault",
+                  "Server delivered changed event for an unexpected vault.");
+            }
+
+            await onChanged(evt.Stat).ConfigureAwait(false);
+          }
+          else if (evt.Kind == SyncServerMessageKind.Heartbeat)
+          {
+            if (onHeartbeat != null)
+              await onHeartbeat().ConfigureAwait(false);
+          }
+          else if (evt.Kind == SyncServerMessageKind.Error)
           {
             AbortSession();
-            throw new KpwmSyncProtocolException(
-                "unexpected_vault",
-                "Server delivered changed event for an unexpected vault.");
+            throw CreateServerException(evt);
           }
+          else
+          {
+            AbortSession();
+            throw new KpwmSyncProtocolException("unexpected_message", "Unexpected frame received on subscribe stream.");
+          }
+        }
 
-          await onChanged(evt.Stat).ConfigureAwait(false);
-        }
-        else if (evt.Kind == SyncServerMessageKind.Heartbeat)
-        {
-          if (onHeartbeat != null)
-            await onHeartbeat().ConfigureAwait(false);
-        }
-        else if (evt.Kind == SyncServerMessageKind.Error)
-        {
-          AbortSession();
-          throw CreateServerException(evt);
-        }
-        else
-        {
-          AbortSession();
-          throw new KpwmSyncProtocolException("unexpected_message", "Unexpected frame received on subscribe stream.");
-        }
+        ct.ThrowIfCancellationRequested();
       }
-
-      ct.ThrowIfCancellationRequested();
+      catch
+      {
+        AbortSession();
+        throw;
+      }
     }
 
     private async Task<SyncServerMessage> ReadWithWatchdogAsync(TimeSpan timeout, CancellationToken ct)

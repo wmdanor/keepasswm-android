@@ -97,10 +97,17 @@ namespace KeePassLib.KeepasswmCore
         return false;
       }
 
+      string? rawPath = ExtractRawPath(path!);
+      if (rawPath == null)
+      {
+        error = "Invalid vault path.";
+        return false;
+      }
+
       string decodedPath;
       try
       {
-        decodedPath = Uri.UnescapeDataString(uri!.AbsolutePath);
+        decodedPath = Uri.UnescapeDataString(rawPath);
       }
       catch (UriFormatException)
       {
@@ -141,6 +148,18 @@ namespace KeePassLib.KeepasswmCore
       return true;
     }
 
+    private static string? ExtractRawPath(string sftpUri)
+    {
+      const int schemeLen = 7; // "sftp://"
+      if (sftpUri.Length < schemeLen)
+        return null;
+
+      int queryOrFrag = sftpUri.IndexOfAny(new[] { '?', '#' }, schemeLen);
+      string beforeQuery = queryOrFrag >= 0 ? sftpUri.Substring(schemeLen, queryOrFrag - schemeLen) : sftpUri.Substring(schemeLen);
+      int pathStart = beforeQuery.IndexOf('/');
+      return pathStart >= 0 ? beforeQuery.Substring(pathStart) : "/";
+    }
+
     private static bool TryExtractValidatedTransport(Uri uri, out string? transport)
     {
       transport = null;
@@ -149,6 +168,18 @@ namespace KeePassLib.KeepasswmCore
         return true;
 
       NameValueCollection parsed = HttpUtility.ParseQueryString(query);
+
+      // Unconditionally reject bare "?transport" (no '='), even when paired with a valid "transport=..."
+      string[]? bareKeys = parsed.GetValues(null);
+      if (bareKeys != null)
+      {
+        foreach (string bare in bareKeys)
+        {
+          if (string.Equals(bare, TransportOptionName, StringComparison.OrdinalIgnoreCase))
+            return false;
+        }
+      }
+
       string? matchedKey = null;
       foreach (string? key in parsed.AllKeys)
       {
@@ -162,19 +193,7 @@ namespace KeePassLib.KeepasswmCore
 
       string[]? values = matchedKey != null ? parsed.GetValues(matchedKey) : null;
       if (values == null || values.Length == 0)
-      {
-        // Also check bare "?transport" (no '=') which ParseQueryString places under null key.
-        string[]? bareKeys = parsed.GetValues(null);
-        if (bareKeys != null)
-        {
-          foreach (string bare in bareKeys)
-          {
-            if (string.Equals(bare, TransportOptionName, StringComparison.OrdinalIgnoreCase))
-              return false;
-          }
-        }
         return true;
-      }
 
       // Reject duplicate or invalid transport parameters to prevent option smuggling.
       if (values.Length > 1)
@@ -191,14 +210,17 @@ namespace KeePassLib.KeepasswmCore
     private static bool TryParseSftpUri(string? path, out Uri? uri)
     {
       uri = null;
-      if (string.IsNullOrWhiteSpace(path))
+      if (string.IsNullOrEmpty(path))
         return false;
 
-      string trimmed = path.Trim();
-      if (!trimmed.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase))
+      // Match SftpUriCodec.parse: never accept leading or trailing whitespace.
+      if (char.IsWhiteSpace(path[0]) || char.IsWhiteSpace(path[path.Length - 1]))
         return false;
 
-      if (Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? parsed))
+      if (!path.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase))
+        return false;
+
+      if (Uri.TryCreate(path, UriKind.Absolute, out Uri? parsed))
       {
         if (!string.Equals(parsed.Scheme, "sftp", StringComparison.OrdinalIgnoreCase)
             || !string.IsNullOrEmpty(parsed.Fragment))
@@ -211,7 +233,7 @@ namespace KeePassLib.KeepasswmCore
 
       // SftpUriCodec encodes IPv6 hosts with percent-encoded colons (e.g. sftp://u@2001%3Adb8%3A%3A1:22/vault.kdbx,
       // Bug #2350), which System.Uri rejects unless converted to RFC 3986 bracketed IPv6 syntax.
-      if (TryNormalizePercentEncodedIpv6Authority(trimmed, out string normalized)
+      if (TryNormalizePercentEncodedIpv6Authority(path, out string normalized)
           && Uri.TryCreate(normalized, UriKind.Absolute, out Uri? ipv6Parsed)
           && string.Equals(ipv6Parsed.Scheme, "sftp", StringComparison.OrdinalIgnoreCase)
           && string.IsNullOrEmpty(ipv6Parsed.Fragment))

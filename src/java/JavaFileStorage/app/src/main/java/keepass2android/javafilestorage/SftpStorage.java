@@ -304,7 +304,8 @@ public class SftpStorage extends JavaFileStorageBase {
 					cInfo.username, cInfo.password, cInfo.connectTimeoutSec,
 					cInfo.keyName, cInfo.keyPassphrase,
 					cInfo.configOpts.get(SSH_CFG_KEX),
-					cInfo.configOpts.get(SSH_CFG_SERVER_HOST_KEY));
+					cInfo.configOpts.get(SSH_CFG_SERVER_HOST_KEY),
+					cInfo.transport);
 		} catch (Exception e) {
 			throw convertException(e);
 		}
@@ -326,12 +327,18 @@ public class SftpStorage extends JavaFileStorageBase {
 	public String createFilePath(final String parentUri, String newFileName)
 			throws Exception {
 		ConnectionInfo cInfo = splitStringToConnectionInfo(parentUri);
+		if (TRANSPORT_KPWM_SYNC_V1.equals(cInfo.transport)) {
+			if (!"/".equals(cInfo.localPath) || newFileName == null || newFileName.indexOf('/') >= 0) {
+				throw new IllegalArgumentException("KeePassWM Sync Server only supports flat vault filenames at root.");
+			}
+		}
 		String newPath = concatPaths(cInfo.localPath, newFileName);
 		return buildFullPath(cInfo.host, cInfo.port, newPath,
 				cInfo.username, cInfo.password, cInfo.connectTimeoutSec,
 				cInfo.keyName, cInfo.keyPassphrase,
 				cInfo.configOpts.get(SSH_CFG_KEX),
-				cInfo.configOpts.get(SSH_CFG_SERVER_HOST_KEY));
+				cInfo.configOpts.get(SSH_CFG_SERVER_HOST_KEY),
+				cInfo.transport);
 	}
 
 	@Override
@@ -539,8 +546,8 @@ public class SftpStorage extends JavaFileStorageBase {
 			InputStream in = channel.getInputStream();
 			OutputStream out = channel.getOutputStream();
 
-			int timeoutMs = cInfo.connectTimeoutSec != UNSET_SFTP_CONNECT_TIMEOUT
-					? cInfo.connectTimeoutSec * 1000
+			int timeoutMs = cInfo.connectTimeoutSec > 0
+					? Math.min(cInfo.connectTimeoutSec, 3600) * 1000
 					: DEFAULT_EXEC_CHANNEL_CONNECT_TIMEOUT_MS;
 			channel.connect(timeoutMs);
 			return new SshExecSession(session, channel, in, out);
@@ -629,6 +636,7 @@ public class SftpStorage extends JavaFileStorageBase {
 				sessionConfigure(session, cInfo, allowInteractivePrompt);
 				try {
 					sessionConnect(session, cInfo);
+					session.setUserInfo(null);
 				} catch (JSchException connectEx) {
 					String detail = " (vault:" + selector + ", tried " + loadedCount + "/" + identities.length
 							+ ": " + String.join(", ", identityDetails)
@@ -671,6 +679,7 @@ public class SftpStorage extends JavaFileStorageBase {
 
 			sessionConfigure(session, cInfo, allowInteractivePrompt);
 			sessionConnect(session, cInfo);
+			session.setUserInfo(null);
 			return session;
 		} finally {
 			try {

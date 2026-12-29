@@ -311,6 +311,8 @@ public class SftpUriCodecTest {
 			"sftp://sync@nas.local/vault.kdbx?transport=KPWM-SYNC-V1",
 			"sftp://sync@nas.local/vault.kdbx?transport=",
 			"sftp://sync@nas.local/vault.kdbx?transport",
+			"sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v1&transport",
+			"sftp://sync@nas.local/vault.kdbx?transport&transport=sftp",
 			"sftp://sync@nas.local/vault.kdbx?Transport=kpwm-sync-v1",
 			"sftp://sync@nas.local/vault.kdbx?TRANSPORT=sftp",
 			"sftp://sync@nas.local/vault.kdbx?transport=sftp&transport=kpwm-sync-v1",

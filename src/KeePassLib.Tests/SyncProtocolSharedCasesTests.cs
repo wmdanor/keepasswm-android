@@ -261,9 +261,17 @@ namespace KeePassLibTests
           out _));
       Assert.Equal("personal-2026.kdbx", vaultName);
 
-      // Subdirectory or traversal paths rejected for kpwm-sync-v1
+      // Subdirectory or traversal paths rejected for kpwm-sync-v1 (including unnormalized dot-segments!)
       Assert.False(KpwmSyncUriHelper.TryExtractVaultName(
           "sftp://sync@nas.local/sub/personal.kdbx?transport=kpwm-sync-v1",
+          out _,
+          out _));
+      Assert.False(KpwmSyncUriHelper.TryExtractVaultName(
+          "sftp://sync@nas.local/sub/../personal.kdbx?transport=kpwm-sync-v1",
+          out _,
+          out _));
+      Assert.False(KpwmSyncUriHelper.TryExtractVaultName(
+          "sftp://sync@nas.local/./personal.kdbx?transport=kpwm-sync-v1",
           out _,
           out _));
       Assert.False(KpwmSyncUriHelper.TryExtractVaultName(
@@ -275,7 +283,11 @@ namespace KeePassLibTests
           out _,
           out _));
 
-      // Invalid / smuggled / duplicate / uppercase transport options must throw (never silently fall back to SFTP)
+      // Leading/trailing whitespace rejected (matching SftpUriCodec.parse)
+      Assert.False(KpwmSyncUriHelper.TryIsKpwmSyncPath(" sftp://sync@nas.local/personal.kdbx?transport=kpwm-sync-v1"));
+      Assert.False(KpwmSyncUriHelper.TryIsKpwmSyncPath("sftp://sync@nas.local/personal.kdbx?transport=kpwm-sync-v1 "));
+
+      // Invalid / smuggled / duplicate / bare / uppercase transport options must throw (never silently fall back to SFTP)
       foreach (string bad in new[]
       {
         "sftp://sync@nas.local/vault.kdbx?transport=exec",
@@ -283,6 +295,8 @@ namespace KeePassLibTests
         "sftp://sync@nas.local/vault.kdbx?Transport=kpwm-sync-v1",
         "sftp://sync@nas.local/vault.kdbx?transport=",
         "sftp://sync@nas.local/vault.kdbx?transport",
+        "sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v1&transport",
+        "sftp://sync@nas.local/vault.kdbx?transport&transport=sftp",
         "sftp://sync@nas.local/vault.kdbx?transport=sftp&transport=kpwm-sync-v1",
       })
       {

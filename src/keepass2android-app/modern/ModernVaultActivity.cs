@@ -1611,10 +1611,16 @@ namespace keepass2android.modern
         base.OnCapabilitiesChanged(network, networkCapabilities);
 
         bool hasInternet = networkCapabilities.HasCapability(Android.Net.NetCapability.Internet);
-        if (_transitionTracker.OnNetworkState(GetNetworkId(network), hasInternet)
-            && _activityRef.TryGetTarget(out var activity))
+        if (_activityRef.TryGetTarget(out var activity))
         {
-          activity.ScheduleNetworkRestoredSync();
+          if (_transitionTracker.OnNetworkState(GetNetworkId(network), hasInternet))
+          {
+            activity.ScheduleNetworkRestoredSync();
+          }
+          else if (!hasInternet || !activity.IsNetworkAllowedForForegroundPush())
+          {
+            activity._syncPushController.Stop();
+          }
         }
       }
 
@@ -1624,6 +1630,10 @@ namespace keepass2android.modern
           return;
         base.OnLost(network);
         _transitionTracker.OnNetworkLost(GetNetworkId(network));
+        if (_activityRef.TryGetTarget(out var activity) && !activity.IsNetworkAllowedForForegroundPush())
+        {
+          activity._syncPushController.Stop();
+        }
       }
 
       public override void OnUnavailable()
@@ -1632,6 +1642,10 @@ namespace keepass2android.modern
           return;
         base.OnUnavailable();
         _transitionTracker.OnNetworkUnavailable();
+        if (_activityRef.TryGetTarget(out var activity))
+        {
+          activity._syncPushController.Stop();
+        }
       }
     }
 #endif
@@ -3037,6 +3051,7 @@ namespace keepass2android.modern
               _hasDeferredOfflineSync = false;
               RebuildVaultData();
               TryTriggerAutoSync(AutoSyncTriggerReason.Resume);
+              StartForegroundSyncPushIfEligible();
             }
             else
             {
@@ -3169,6 +3184,13 @@ namespace keepass2android.modern
       if (IsFinishing || IsDestroyed)
         return;
       UpdateSyncIndicator(animateTransitions: true);
+      if (_isActivityResumed
+          && App.Kp2a.DatabaseIsUnlocked
+          && !App.Kp2a.QuickLocked
+          && _lastRenderedSyncState == ModernSyncState.Synced)
+      {
+        StartForegroundSyncPushIfEligible();
+      }
     }
 
     private void UpdateSyncIndicator(bool animateTransitions)
@@ -3633,13 +3655,13 @@ namespace keepass2android.modern
           }
 
           dialog.Dismiss();
+          _syncPushController.Stop();
           App.Kp2a.ShowMessage(
               this,
               GetString(useKpwmSync ? Resource.String.modern_sftp_kpwm_sync_linked_notice : Resource.String.modern_sftp_linked_notice),
               MessageSeverity.Info);
           UpdateSyncIndicator(animateTransitions: false);
           SyncCurrentVault();
-          StartForegroundSyncPushIfEligible();
         };
       }
 #endif

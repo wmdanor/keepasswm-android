@@ -407,7 +407,9 @@ namespace keepass2android
           string fastBaseVersionHash = cachingFileStorage.GetBaseVersionHash(ioc);
           Kp2aLog.Log("Checking for file change (fast stat). Current hash = " + fastRemoteHash + ", baseVersionHash = " + fastBaseVersionHash);
           if (!string.IsNullOrEmpty(fastRemoteHash)
-              && string.Equals(fastBaseVersionHash, fastRemoteHash, StringComparison.OrdinalIgnoreCase))
+              && string.Equals(fastBaseVersionHash, fastRemoteHash, StringComparison.OrdinalIgnoreCase)
+              && !cachingFileStorage.HasLocalChanges(ioc)
+              && !_app.HasPendingOrFailedSave(ioc))
           {
             ForgetAnswerIfAllIsReadable();
             CompleteSyncSuccess();
