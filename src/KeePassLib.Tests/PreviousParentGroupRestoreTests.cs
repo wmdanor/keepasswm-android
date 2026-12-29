@@ -217,6 +217,12 @@ namespace KeePassLibTests
       Assert.Equal(work.Uuid, workEntry.PreviousParentGroup);
       Assert.Equal(finance.Uuid, bankEntry.PreviousParentGroup);
 
+      // Simulate an earlier recycle timestamp (>1s before restore) so KDBX whole-second
+      // LocationChanged comparison is deterministic even when test steps run within 1s.
+      DateTime earlierUtc = PwEntryMergeUtil.TruncateToUtcSeconds(DateTime.UtcNow.AddSeconds(-10));
+      workEntry.LocationChanged = earlierUtc;
+      bankEntry.LocationChanged = earlierUtc;
+
       PwDatabase remoteBeforeRestore = SaveAndReloadKdbx(pd);
 
       bool? restoreSuccess = null;
@@ -289,6 +295,31 @@ namespace KeePassLibTests
       Assert.False(restoreSuccess);
       Assert.Same(bin, entry.ParentGroup);
       Assert.Equal(originalFolder.Uuid, entry.PreviousParentGroup);
+      Assert.Empty(app.BackgroundSaves);
+    }
+
+    [Fact]
+    public void MoveElements_MultiGroupSwapCycle_IsRejectedAtomicallyWithoutMutation()
+    {
+      var (app, db, pd) = CreateTestDb();
+      PwGroup groupA = AddGroup(db, pd.RootGroup, "Group A");
+      PwGroup groupB = AddGroup(db, pd.RootGroup, "Group B");
+
+      bool? moveSuccess = null;
+      var cycleOp = new MoveElements(
+          new List<KeyValuePair<IStructureItem, PwGroup>>
+          {
+            new KeyValuePair<IStructureItem, PwGroup>(groupA, groupB),
+            new KeyValuePair<IStructureItem, PwGroup>(groupB, groupA)
+          },
+          app,
+          new ActionOnOperationFinished(app, (ok, msg, ctx) => moveSuccess = ok));
+
+      cycleOp.RunInBackgroundSave(app);
+
+      Assert.False(moveSuccess);
+      Assert.Same(pd.RootGroup, groupA.ParentGroup);
+      Assert.Same(pd.RootGroup, groupB.ParentGroup);
       Assert.Empty(app.BackgroundSaves);
     }
   }
