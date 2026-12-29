@@ -20,6 +20,7 @@
     <Compile Include="..\Kp2aBusinessLogic\Io\CachingFileStorage.cs" Link="Sync\CachingFileStorage.cs" />
     <Compile Include="..\Kp2aBusinessLogic\Io\FileDescription.cs" Link="Sync\FileDescription.cs" />
     <Compile Include="..\Kp2aBusinessLogic\Io\IConditionalReplace.cs" Link="Sync\IConditionalReplace.cs" />
+    <Compile Include="..\Kp2aBusinessLogic\Io\IAuthoritativeRemoteHashStorage.cs" Link="Sync\IAuthoritativeRemoteHashStorage.cs" />
     <Compile Include="..\Kp2aBusinessLogic\Io\IFileStorage.cs" Link="Sync\IFileStorage.cs" />
     <Compile Include="..\Kp2aBusinessLogic\Io\OfflineSwitchableFileStorage.cs" Link="Sync\OfflineSwitchableFileStorage.cs" />
     <Compile Include="..\Kp2aBusinessLogic\UiStringKey.cs" Link="Sync\UiStringKey.cs" />
@@ -72,6 +73,7 @@
     <Compile Include="..\keepass2android-app\modern\Core\SyncStatusEvaluator.cs" Link="Core\SyncStatusEvaluator.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\SyncStatusTrackerStore.cs" Link="Core\SyncStatusTrackerStore.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\AutoSyncTriggerPolicy.cs" Link="Core\AutoSyncTriggerPolicy.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\SyncPushBackoffPolicy.cs" Link="Core\SyncPushBackoffPolicy.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\ToolsGeneratorState.cs" Link="Core\ToolsGeneratorState.cs" />
   </ItemGroup>
 

@@ -515,8 +515,26 @@ namespace keepass2android.Io
       return remoteData;
     }
 
+    public bool TryGetRemoteSha256Fast(IOConnectionInfo ioc, out string remoteSha256Hex, out bool exists)
+    {
+      if (_cachedStorage.SupportsAuthoritativeRemoteHash(ioc))
+        return _cachedStorage.TryGetAuthoritativeRemoteSha256(ioc, out remoteSha256Hex, out exists);
+
+      remoteSha256Hex = null;
+      exists = false;
+      return false;
+    }
+
     private string CalculateHash(IOConnectionInfo ioc)
     {
+      if (TryGetRemoteSha256Fast(ioc, out string fastHash, out bool exists))
+      {
+        if (!exists)
+          throw new FileNotFoundException("Remote vault not found.");
+        if (!string.IsNullOrEmpty(fastHash))
+          return fastHash;
+      }
+
       string hash;
       GetRemoteDataAndHash(ioc, out hash);
       return hash;

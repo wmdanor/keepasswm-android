@@ -51,13 +51,19 @@ namespace KeePassLib.KeepasswmCore
   /// Enforces strict status checking, deterministic buffer deallocation via
   /// <c>kpwm_core_free</c>, and built-in <see cref="JsonSerializer"/> marshaling.
   /// </summary>
-  public static class KeepasswmCoreClient
+  public static partial class KeepasswmCoreClient
   {
     public const uint ExpectedAbiVersion = 1;
     public const string CorePingOp = "core.ping";
     public const uint CorePingRulesVersion = 1;
     public const string MergePlanOp = "merge.plan";
     public const uint MergePlanRulesVersion = 1;
+    public const string SyncEncodeClientRequestOp = "sync.encode_client_request";
+    public const string SyncDecodeServerPayloadOp = "sync.decode_server_payload";
+    public const string SyncDecodeServerFrameOp = "sync.decode_server_frame";
+    public const string SyncValidateVaultNameOp = "sync.validate_vault_name";
+    public const string SyncValidateKdbxHeaderOp = "sync.validate_kdbx_header";
+    public const uint SyncProtocolRulesVersion = 1;
     public const int MaxInputBytes = KeepasswmCoreNative.MaxInputBytes;
 
     private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
@@ -236,46 +242,43 @@ namespace KeePassLib.KeepasswmCore
     public static string VerifyAndGetBanner()
     {
       KeepasswmCoreVersionInfo version = GetVersion();
-      bool hasPing = false;
-      bool hasMergePlan = false;
-      foreach (KeepasswmCoreOperationInfo op in version.Operations)
+      var requiredOps = new (string Op, uint Rules)[]
       {
-        if (string.Equals(op.Op, CorePingOp, StringComparison.Ordinal))
+        (CorePingOp, CorePingRulesVersion),
+        (MergePlanOp, MergePlanRulesVersion),
+        (SyncEncodeClientRequestOp, SyncProtocolRulesVersion),
+        (SyncDecodeServerPayloadOp, SyncProtocolRulesVersion),
+        (SyncDecodeServerFrameOp, SyncProtocolRulesVersion),
+        (SyncValidateVaultNameOp, SyncProtocolRulesVersion),
+        (SyncValidateKdbxHeaderOp, SyncProtocolRulesVersion),
+      };
+
+      foreach ((string requiredOp, uint requiredRule) in requiredOps)
+      {
+        bool found = false;
+        foreach (KeepasswmCoreOperationInfo op in version.Operations)
         {
-          foreach (uint rule in op.Rules)
+          if (string.Equals(op.Op, requiredOp, StringComparison.Ordinal))
           {
-            if (rule == CorePingRulesVersion)
+            foreach (uint rule in op.Rules)
             {
-              hasPing = true;
-              break;
+              if (rule == requiredRule)
+              {
+                found = true;
+                break;
+              }
             }
           }
+          if (found)
+            break;
         }
-        else if (string.Equals(op.Op, MergePlanOp, StringComparison.Ordinal))
+
+        if (!found)
         {
-          foreach (uint rule in op.Rules)
-          {
-            if (rule == MergePlanRulesVersion)
-            {
-              hasMergePlan = true;
-              break;
-            }
-          }
+          throw new KeepasswmCoreException(
+              KeepasswmCoreStatus.UnknownOp,
+              $"keepasswm_core did not advertise {requiredOp} v{requiredRule}.");
         }
-      }
-
-      if (!hasPing)
-      {
-        throw new KeepasswmCoreException(
-            KeepasswmCoreStatus.UnknownOp,
-            "keepasswm_core did not advertise core.ping v1.");
-      }
-
-      if (!hasMergePlan)
-      {
-        throw new KeepasswmCoreException(
-            KeepasswmCoreStatus.UnknownOp,
-            "keepasswm_core did not advertise merge.plan v1.");
       }
 
       const string probe = "keepasswm-android";

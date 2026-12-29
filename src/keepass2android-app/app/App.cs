@@ -172,6 +172,7 @@ namespace keepass2android
       _lastUserVerificationElapsedMs = null;
       keepass2android.modern.Core.PasswordHealthEvaluator.ClearCache();
       keepass2android.modern.ModernSyncStatusTracker.ScrubSensitiveState();
+      keepass2android.modern.ModernSyncPushController.StopAll();
       keepass2android.modern.OtherPasswordDialog.Dismiss();
       UiThreadHandler.Post(() => MessagePresenter.ClearPendingMessages());
       if (OpenDatabases.Any())
