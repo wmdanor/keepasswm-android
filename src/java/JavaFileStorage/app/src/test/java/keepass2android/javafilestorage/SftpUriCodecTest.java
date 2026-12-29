@@ -333,4 +333,39 @@ public class SftpUriCodecTest {
 				() -> SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null,
 						Collections.singletonMap("transport", "")));
 	}
+
+	@Test
+	public void resolveConnectTimeoutMsEnforcesSyncBoundsAndClampsOverflow() {
+		assertEquals(0, SftpStorage.resolveConnectTimeoutMs(SftpStorage.UNSET_SFTP_CONNECT_TIMEOUT, false));
+		assertEquals(15000, SftpStorage.resolveConnectTimeoutMs(SftpStorage.UNSET_SFTP_CONNECT_TIMEOUT, true));
+
+		assertEquals(0, SftpStorage.resolveConnectTimeoutMs(0, false));
+		assertEquals(15000, SftpStorage.resolveConnectTimeoutMs(0, true));
+
+		assertEquals(25000, SftpStorage.resolveConnectTimeoutMs(25, false));
+		assertEquals(25000, SftpStorage.resolveConnectTimeoutMs(25, true));
+
+		assertEquals(3600 * 1000, SftpStorage.resolveConnectTimeoutMs(Integer.MAX_VALUE, false));
+		assertEquals(3600 * 1000, SftpStorage.resolveConnectTimeoutMs(Integer.MAX_VALUE, true));
+	}
+
+	@Test
+	public void sshExecCancelTokenClosesRegisteredSocketAndPreventsPostCancelFinish() throws Exception {
+		SshExecCancelToken token = new SshExecCancelToken();
+		java.net.Socket socket = new java.net.Socket();
+		token.registerSocket(socket);
+		assertFalse(socket.isClosed());
+
+		token.cancel();
+		assertTrue(token.isCanceled());
+		assertTrue(socket.isClosed());
+		assertFalse(token.tryFinishConnect());
+
+		java.net.Socket lateSocket = new java.net.Socket();
+		assertThrows(java.io.IOException.class, () -> token.registerSocket(lateSocket));
+		assertTrue(lateSocket.isClosed());
+
+		SshExecCancelToken cleanToken = new SshExecCancelToken();
+		assertTrue(cleanToken.tryFinishConnect());
+	}
 }

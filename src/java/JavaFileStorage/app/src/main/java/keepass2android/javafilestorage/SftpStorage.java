@@ -531,27 +531,42 @@ public class SftpStorage extends JavaFileStorageBase {
 	 */
 	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
 	public SshExecSession openSyncExecSession(String path, boolean allowInteractivePrompt) throws Exception {
+		return openSyncExecSession(path, allowInteractivePrompt, null);
+	}
+
+	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
+	public SshExecSession openSyncExecSession(String path, boolean allowInteractivePrompt, SshExecCancelToken cancelToken) throws Exception {
 		ConnectionInfo cInfo = splitStringToConnectionInfo(path);
 		if (!TRANSPORT_KPWM_SYNC_V1.equals(cInfo.transport)) {
 			throw new IllegalArgumentException("Sync exec session requires transport=kpwm-sync-v1.");
 		}
+		if (cancelToken != null && cancelToken.isCanceled()) {
+			throw new IOException("SSH connection canceled.");
+		}
 
-		Session session = openSshSession(cInfo, allowInteractivePrompt);
+		Session session = openSshSession(cInfo, allowInteractivePrompt, true, cancelToken);
 		ChannelExec channel = null;
 		try {
 			channel = (ChannelExec) session.openChannel("exec");
+			if (cancelToken != null) {
+				cancelToken.registerChannel(channel);
+			}
 			channel.setCommand(TRANSPORT_KPWM_SYNC_V1);
 			channel.setPty(false);
 			channel.setErrStream(DISCARD_STREAM);
 			InputStream in = channel.getInputStream();
 			OutputStream out = channel.getOutputStream();
 
-			int timeoutMs = cInfo.connectTimeoutSec > 0
-					? Math.min(cInfo.connectTimeoutSec, 3600) * 1000
-					: DEFAULT_EXEC_CHANNEL_CONNECT_TIMEOUT_MS;
+			int timeoutMs = resolveConnectTimeoutMs(cInfo.connectTimeoutSec, true);
 			channel.connect(timeoutMs);
+			if (cancelToken != null && !cancelToken.tryFinishConnect()) {
+				throw new IOException("SSH connection canceled.");
+			}
 			return new SshExecSession(session, channel, in, out);
 		} catch (Exception e) {
+			if (cancelToken != null) {
+				cancelToken.tryFinishConnect();
+			}
 			if (channel != null) {
 				try {
 					channel.disconnect();
@@ -568,7 +583,24 @@ public class SftpStorage extends JavaFileStorageBase {
 
 	private Session openSshSession(ConnectionInfo cInfo, boolean allowInteractivePrompt)
 			throws JSchException, UnsupportedEncodingException {
+		try {
+			return openSshSession(cInfo, allowInteractivePrompt, false, null);
+		} catch (IOException e) {
+			throw new JSchException(e.getMessage(), e);
+		}
+	}
+
+	private Session openSshSession(
+			ConnectionInfo cInfo,
+			boolean allowInteractivePrompt,
+			boolean requireBoundedTimeout,
+			SshExecCancelToken cancelToken)
+			throws JSchException, IOException {
 		ensureAndroidEd25519Configured();
+
+		if (cancelToken != null && cancelToken.isCanceled()) {
+			throw new IOException("SSH connection canceled.");
+		}
 
 		String base_dir = getBaseDir();
 
@@ -590,15 +622,22 @@ public class SftpStorage extends JavaFileStorageBase {
 			JSchException lastLoadError = null;
 			try {
 				for (VaultSshIdentity id : identities) {
-					if (id == null || id.privateKey == null || id.privateKey.length == 0) {
+					if (id == null) {
 						continue;
 					}
-					String identityName = (id.name != null && !id.name.isEmpty()) ? id.name : "vault-ssh-key";
 					try {
-						localJsch.addIdentity(identityName, id.privateKey, id.publicKey, id.passphrase);
-						loadedCount++;
-					} catch (JSchException je) {
-						lastLoadError = je;
+						if (id.privateKey == null || id.privateKey.length == 0) {
+							continue;
+						}
+						String identityName = (id.name != null && !id.name.isEmpty()) ? id.name : "vault-ssh-key";
+						try {
+							localJsch.addIdentity(identityName, id.privateKey, id.publicKey, id.passphrase);
+							loadedCount++;
+						} catch (JSchException je) {
+							lastLoadError = je;
+						}
+					} finally {
+						id.wipe();
 					}
 				}
 
@@ -633,16 +672,20 @@ public class SftpStorage extends JavaFileStorageBase {
 
 				Log.e(THREAD_TAG, "getting session...");
 				Session session = localJsch.getSession(cInfo.username, cInfo.host, cInfo.port);
+				if (cancelToken != null) {
+					cancelToken.registerSession(session);
+				}
 				sessionConfigure(session, cInfo, allowInteractivePrompt);
 				try {
-					sessionConnect(session, cInfo);
-					session.setUserInfo(null);
+					sessionConnect(session, cInfo, requireBoundedTimeout, cancelToken);
 				} catch (JSchException connectEx) {
 					String detail = " (vault:" + selector + ", tried " + loadedCount + "/" + identities.length
 							+ ": " + String.join(", ", identityDetails)
 							+ ", ed25519=" + sEd25519Status
 							+ (lastLoadError != null ? "; loadErr=" + lastLoadError.getMessage() : "") + ")";
 					throw new JSchException(connectEx.getMessage() + detail, connectEx);
+				} finally {
+					session.setUserInfo(null);
 				}
 
 				return session;
@@ -676,10 +719,16 @@ public class SftpStorage extends JavaFileStorageBase {
 		try {
 			Log.e(THREAD_TAG, "getting session...");
 			Session session = localJsch.getSession(cInfo.username, cInfo.host, cInfo.port);
+			if (cancelToken != null) {
+				cancelToken.registerSession(session);
+			}
 
 			sessionConfigure(session, cInfo, allowInteractivePrompt);
-			sessionConnect(session, cInfo);
-			session.setUserInfo(null);
+			try {
+				sessionConnect(session, cInfo, requireBoundedTimeout, cancelToken);
+			} finally {
+				session.setUserInfo(null);
+			}
 			return session;
 		} finally {
 			try {
@@ -701,13 +750,22 @@ public class SftpStorage extends JavaFileStorageBase {
 		private static final java.util.concurrent.ConcurrentHashMap<String, InetAddress> LAST_WORKING_ADDRESS =
 				new java.util.concurrent.ConcurrentHashMap<>();
 		private final int connectTimeoutMs;
+		private final SshExecCancelToken cancelToken;
 
 		FallbackSocketFactory(int connectTimeoutMs) {
+			this(connectTimeoutMs, null);
+		}
+
+		FallbackSocketFactory(int connectTimeoutMs, SshExecCancelToken cancelToken) {
 			this.connectTimeoutMs = connectTimeoutMs;
+			this.cancelToken = cancelToken;
 		}
 
 		@Override
 		public Socket createSocket(String host, int port) throws IOException {
+			if (cancelToken != null && cancelToken.isCanceled()) {
+				throw new IOException("SSH connection canceled.");
+			}
 			InetAddress[] addresses = InetAddress.getAllByName(host);
 			// try the address which worked last time first: one SFTP operation opens several
 			// connections and a dead address should only cost its timeout once
@@ -723,6 +781,9 @@ public class SftpStorage extends JavaFileStorageBase {
 			}
 			IOException firstError = null;
 			for (int i = 0; i < addresses.length; i++) {
+				if (cancelToken != null && cancelToken.isCanceled()) {
+					throw new IOException("SSH connection canceled.");
+				}
 				boolean isLast = i == addresses.length - 1;
 				int timeout = connectTimeoutMs;
 				if (timeout <= 0 && !isLast) {
@@ -730,15 +791,32 @@ public class SftpStorage extends JavaFileStorageBase {
 				}
 				Socket socket = new Socket();
 				try {
+					if (cancelToken != null) {
+						cancelToken.registerSocket(socket);
+					}
 					socket.connect(new InetSocketAddress(addresses[i], port), Math.max(timeout, 0));
 					socket.setTcpNoDelay(true);
+					if (cancelToken != null && cancelToken.isCanceled()) {
+						cancelToken.unregisterSocket(socket);
+						try {
+							socket.close();
+						} catch (IOException ignored) {
+						}
+						throw new IOException("SSH connection canceled.");
+					}
 					LAST_WORKING_ADDRESS.put(host + ":" + port, addresses[i]);
 					return socket;
 				} catch (IOException e) {
 					Log.d(TAG, "connect to " + addresses[i] + " failed: " + e);
+					if (cancelToken != null) {
+						cancelToken.unregisterSocket(socket);
+					}
 					try {
 						socket.close();
 					} catch (IOException ignored) {
+					}
+					if (cancelToken != null && cancelToken.isCanceled()) {
+						throw e;
 					}
 					if (firstError == null) {
 						firstError = e;
@@ -761,11 +839,22 @@ public class SftpStorage extends JavaFileStorageBase {
 		}
 	}
 
-	private void sessionConnect(Session session, ConnectionInfo cInfo) throws JSchException {
-		int timeoutMs = cInfo.connectTimeoutSec != UNSET_SFTP_CONNECT_TIMEOUT ? cInfo.connectTimeoutSec * 1000 : 0;
-		session.setSocketFactory(new FallbackSocketFactory(timeoutMs));
-		if (cInfo.connectTimeoutSec != UNSET_SFTP_CONNECT_TIMEOUT) {
-			session.connect(cInfo.connectTimeoutSec * 1000);
+	static int resolveConnectTimeoutMs(int connectTimeoutSec, boolean requireBoundedDefault) {
+		if (connectTimeoutSec > 0) {
+			return Math.min(connectTimeoutSec, 3600) * 1000;
+		}
+		return requireBoundedDefault ? DEFAULT_EXEC_CHANNEL_CONNECT_TIMEOUT_MS : 0;
+	}
+
+	private void sessionConnect(
+			Session session,
+			ConnectionInfo cInfo,
+			boolean requireBoundedTimeout,
+			SshExecCancelToken cancelToken) throws JSchException {
+		int timeoutMs = resolveConnectTimeoutMs(cInfo.connectTimeoutSec, requireBoundedTimeout);
+		session.setSocketFactory(new FallbackSocketFactory(timeoutMs, cancelToken));
+		if (timeoutMs > 0) {
+			session.connect(timeoutMs);
 		} else {
 			session.connect();
 		}

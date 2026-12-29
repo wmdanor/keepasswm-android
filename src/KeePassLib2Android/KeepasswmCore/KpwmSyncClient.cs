@@ -779,30 +779,22 @@ namespace KeePassLib.KeepasswmCore
 
       try
       {
-        using (var helloWatchdogCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-          helloWatchdogCts.CancelAfter(watchdogTimeout);
-          using CancellationTokenRegistration helloWatchdogReg = helloWatchdogCts.Token.Register(AbortSession);
-          try
-          {
-            await HelloAsync(helloWatchdogCts.Token).ConfigureAwait(false);
-          }
-          catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
-          {
-            throw new OperationCanceledException(ct);
-          }
-          catch (Exception ex) when (!ct.IsCancellationRequested && helloWatchdogCts.IsCancellationRequested)
-          {
-            throw new TimeoutException("Sync server hello handshake timed out.", ex);
-          }
-        }
+        await RunWithWatchdogAsync(
+            watchdogTimeout,
+            "Sync server hello handshake timed out.",
+            token => HelloAsync(token),
+            ct).ConfigureAwait(false);
 
         ulong subId = NextRequestId();
         SyncEncodeResult encodedSub = KeepasswmCoreClient.SyncEncodeSubscribe(subId, vault);
         if (!encodedSub.Ok || encodedSub.FrameBytes == null)
           throw new KpwmSyncProtocolException(encodedSub.Error, "Failed to encode subscribe request.");
 
-        await WriteFrameAndFlushAsync(encodedSub.FrameBytes, ct).ConfigureAwait(false);
+        await RunWithWatchdogAsync(
+            watchdogTimeout,
+            "Sync server subscribe request timed out.",
+            token => WriteFrameAndFlushAsync(encodedSub.FrameBytes, token),
+            ct).ConfigureAwait(false);
 
         SyncServerMessage initialMsg = await ReadWithWatchdogAsync(watchdogTimeout, ct).ConfigureAwait(false);
         if (initialMsg.Kind == SyncServerMessageKind.Error)
@@ -859,6 +851,30 @@ namespace KeePassLib.KeepasswmCore
       {
         AbortSession();
         throw;
+      }
+    }
+
+    private async Task RunWithWatchdogAsync(
+        TimeSpan timeout,
+        string timeoutMessage,
+        Func<CancellationToken, Task> op,
+        CancellationToken ct)
+    {
+      using var watchdogCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+      watchdogCts.CancelAfter(timeout);
+      using CancellationTokenRegistration watchdogReg = watchdogCts.Token.Register(AbortSession);
+
+      try
+      {
+        await op(watchdogCts.Token).ConfigureAwait(false);
+      }
+      catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+      {
+        throw new OperationCanceledException(ct);
+      }
+      catch (Exception ex) when (!ct.IsCancellationRequested && watchdogCts.IsCancellationRequested)
+      {
+        throw new TimeoutException(timeoutMessage, ex);
       }
     }
 

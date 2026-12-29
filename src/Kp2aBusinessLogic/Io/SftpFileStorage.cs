@@ -96,17 +96,50 @@ namespace keepass2android.Io
       }
     }
 
+    private static long _lastTempSweepUtcTicks;
+
     private string GetSyncTempDir()
     {
       string baseCache = _appContext.CacheDir?.AbsolutePath ?? Path.GetTempPath();
       string dir = Path.Combine(baseCache, "kpwm-sync");
       Directory.CreateDirectory(dir);
+      SweepStaleTempFilesBestEffort(dir);
       return dir;
+    }
+
+    private static void SweepStaleTempFilesBestEffort(string dir)
+    {
+      long nowTicks = DateTime.UtcNow.Ticks;
+      long prevTicks = System.Threading.Interlocked.Read(ref _lastTempSweepUtcTicks);
+      if (nowTicks - prevTicks < TimeSpan.FromMinutes(15).Ticks)
+        return;
+      if (System.Threading.Interlocked.CompareExchange(ref _lastTempSweepUtcTicks, nowTicks, prevTicks) != prevTicks)
+        return;
+
+      try
+      {
+        DateTime cutoffUtc = DateTime.UtcNow.AddHours(-1);
+        foreach (string file in Directory.EnumerateFiles(dir, "kpwm-*.tmp"))
+        {
+          try
+          {
+            if (File.GetLastWriteTimeUtc(file) < cutoffUtc)
+              File.Delete(file);
+          }
+          catch
+          {
+          }
+        }
+      }
+      catch
+      {
+      }
     }
 
     public Keepass2android.Javafilestorage.SshExecSession OpenSyncExecSession(
         IOConnectionInfo ioc,
-        bool allowInteractivePrompt)
+        bool allowInteractivePrompt,
+        Keepass2android.Javafilestorage.SshExecCancelToken? cancelToken = null)
     {
       if (ioc == null)
         throw new ArgumentNullException(nameof(ioc));
@@ -116,7 +149,7 @@ namespace keepass2android.Io
 
       try
       {
-        var session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt);
+        var session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt, cancelToken);
         if (session == null)
           throw new IOException("Failed to open SSH exec sync session.");
         return session;
@@ -320,22 +353,27 @@ namespace keepass2android.Io
         throw new ArgumentException(err ?? "Invalid sync vault filename.");
 
       var cts = new System.Threading.CancellationTokenSource(timeout);
+      var connectCancel = new Keepass2android.Javafilestorage.SshExecCancelToken();
       Keepass2android.Javafilestorage.SshExecSession? activeSession = null;
       bool timedOut = false;
 
       Task<T> opTask = Task.Run(async () =>
       {
+        using System.Threading.CancellationTokenRegistration cancelReg = cts.Token.Register(() =>
+        {
+          try { connectCancel.Cancel(); } catch { }
+          try { System.Threading.Volatile.Read(ref activeSession)?.Close(); } catch { }
+        });
+
         try
         {
-          using var session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt);
+          cts.Token.ThrowIfCancellationRequested();
+
+          using var session = BaseStorage!.OpenSyncExecSession(path, allowInteractivePrompt, connectCancel);
           if (session == null || session.InputStream == null || session.OutputStream == null)
             throw new IOException("Failed to open SSH exec sync streams.");
 
           System.Threading.Volatile.Write(ref activeSession, session);
-          using System.Threading.CancellationTokenRegistration cancelReg = cts.Token.Register(() =>
-          {
-            try { session.Close(); } catch { }
-          });
 
           if (cts.IsCancellationRequested)
           {
@@ -364,40 +402,37 @@ namespace keepass2android.Io
       catch (System.Threading.ThreadInterruptedException)
       {
         try { cts.Cancel(); } catch { }
+        try { connectCancel.Cancel(); } catch { }
         try { System.Threading.Volatile.Read(ref activeSession)?.Close(); } catch { }
         throw new Java.Lang.InterruptedException("Sync operation interrupted.");
       }
-      catch (OperationCanceledException) when (cts.IsCancellationRequested)
+      catch (Exception e) when (cts.IsCancellationRequested)
       {
         timedOut = true;
-        throw new TimeoutException("Sync server operation timed out.");
+        throw new TimeoutException("Sync server operation timed out.", e);
       }
       catch (Java.Lang.Exception e)
       {
-        if (cts.IsCancellationRequested)
-        {
-          timedOut = true;
-          throw new TimeoutException("Sync server operation timed out.", e);
-        }
         throw LogAndConvertJavaException(e);
       }
       catch (Exception e) when (e.InnerException is Java.Lang.Exception javaInner)
       {
-        if (cts.IsCancellationRequested)
-        {
-          timedOut = true;
-          throw new TimeoutException("Sync server operation timed out.", e);
-        }
         throw LogAndConvertJavaException(javaInner);
       }
       finally
       {
         if (timedOut)
         {
+          try { connectCancel.Cancel(); } catch { }
           try { System.Threading.Volatile.Read(ref activeSession)?.Close(); } catch { }
         }
         _ = opTask.ContinueWith(
-            _ => { try { cts.Dispose(); } catch { } },
+            _ =>
+            {
+              try { connectCancel.Cancel(); } catch { }
+              try { connectCancel.Dispose(); } catch { }
+              try { cts.Dispose(); } catch { }
+            },
             TaskContinuationOptions.ExecuteSynchronously);
       }
     }

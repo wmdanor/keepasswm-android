@@ -62,6 +62,7 @@ namespace keepass2android.modern
     private bool _disposed;
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
     private Keepass2android.Javafilestorage.SshExecSession? _activeSession;
+    private Keepass2android.Javafilestorage.SshExecCancelToken? _activeConnectCancel;
 #endif
 
     public ModernSyncPushController()
@@ -144,6 +145,12 @@ namespace keepass2android.modern
         try { cts.Cancel(); } catch { }
       }
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      Keepass2android.Javafilestorage.SshExecCancelToken? connectCancel = _activeConnectCancel;
+      _activeConnectCancel = null;
+      if (connectCancel != null)
+      {
+        try { connectCancel.Cancel(); } catch { }
+      }
       Keepass2android.Javafilestorage.SshExecSession? session = _activeSession;
       _activeSession = null;
       if (session != null)
@@ -179,10 +186,16 @@ namespace keepass2android.modern
           if (sftpStorage == null)
             break;
 
+          Keepass2android.Javafilestorage.SshExecCancelToken? connectCancel = null;
           Keepass2android.Javafilestorage.SshExecSession? session = null;
           try
           {
-            session = sftpStorage.OpenSyncExecSession(ioc, allowInteractivePrompt: false);
+            connectCancel = new Keepass2android.Javafilestorage.SshExecCancelToken();
+            if (!TrySetActiveConnectCancelIfCurrent(loopCts, connectCancel))
+              break;
+
+            session = sftpStorage.OpenSyncExecSession(ioc, allowInteractivePrompt: false, connectCancel);
+            ClearActiveConnectCancelIfMatches(connectCancel);
             SetActiveSessionIfCurrent(loopCts, session);
 
             if (ct.IsCancellationRequested || !IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
@@ -260,6 +273,12 @@ namespace keepass2android.modern
           }
           finally
           {
+            ClearActiveConnectCancelIfMatches(connectCancel);
+            if (connectCancel != null)
+            {
+              try { connectCancel.Cancel(); } catch { }
+              try { connectCancel.Dispose(); } catch { }
+            }
             ClearActiveSessionIfMatches(session);
             if (session != null)
             {
@@ -376,6 +395,32 @@ namespace keepass2android.modern
           && App.Kp2a.CurrentDb.Ioc.IsSameFileAs(ioc)
           && isActivityResumed()
           && isNetworkAllowed();
+    }
+
+    private bool TrySetActiveConnectCancelIfCurrent(
+        CancellationTokenSource loopCts,
+        Keepass2android.Javafilestorage.SshExecCancelToken connectCancel)
+    {
+      lock (_gate)
+      {
+        if (_disposed || !ReferenceEquals(_cts, loopCts) || loopCts.IsCancellationRequested)
+          return false;
+
+        _activeConnectCancel = connectCancel;
+        return true;
+      }
+    }
+
+    private void ClearActiveConnectCancelIfMatches(Keepass2android.Javafilestorage.SshExecCancelToken? connectCancel)
+    {
+      if (connectCancel == null)
+        return;
+
+      lock (_gate)
+      {
+        if (ReferenceEquals(_activeConnectCancel, connectCancel))
+          _activeConnectCancel = null;
+      }
     }
 
     private void SetActiveSessionIfCurrent(

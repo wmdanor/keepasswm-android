@@ -1513,6 +1513,7 @@ namespace keepass2android.modern
       }
       catch
       {
+        return false;
       }
       return true;
 #else

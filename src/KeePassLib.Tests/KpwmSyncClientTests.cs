@@ -728,5 +728,69 @@ namespace KeePassLibTests
       Assert.True(aborted);
       Assert.True(client.IsSessionAborted);
     }
+
+    [Fact]
+    public async Task Subscribe_StalledSubscribeWrite_TriggersWatchdogTimeoutAndAbortsSession()
+    {
+      using var serverToClient = new MemoryStream();
+      serverToClient.Write(TestServerFrameBuilder.HelloOk(1, 1, "keepasswm-server/0.1.0", 67_108_864UL));
+      serverToClient.Position = 0;
+
+      using var clientToServer = new BlockOnSecondWriteStream();
+      bool aborted = false;
+
+      using var client = new KpwmSyncClient(
+          serverToClient,
+          clientToServer,
+          onAbortClose: () =>
+          {
+            aborted = true;
+            clientToServer.ReleaseBlockedWrite();
+          });
+
+      await Assert.ThrowsAsync<TimeoutException>(() =>
+          client.SubscribeAsync(
+              "personal.kdbx",
+              onInitialStat: _ => Task.CompletedTask,
+              onChanged: _ => Task.CompletedTask,
+              heartbeatTimeout: TimeSpan.FromMilliseconds(200)));
+
+      Assert.True(aborted);
+      Assert.True(client.IsSessionAborted);
+    }
+
+    private sealed class BlockOnSecondWriteStream : Stream
+    {
+      private int _writeCount;
+      private readonly TaskCompletionSource<bool> _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+      public void ReleaseBlockedWrite() => _release.TrySetResult(true);
+
+      public override bool CanRead => false;
+      public override bool CanSeek => false;
+      public override bool CanWrite => true;
+      public override long Length => 0;
+      public override long Position { get => 0; set => throw new NotSupportedException(); }
+      public override void Flush() { }
+      public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+      public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+      public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+      public override void SetLength(long value) => throw new NotSupportedException();
+      public override void Write(byte[] buffer, int offset, int count) => WriteAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+
+      public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+      {
+        int n = Interlocked.Increment(ref _writeCount);
+        if (n >= 2)
+        {
+          using CancellationTokenRegistration reg = cancellationToken.Register(() => _release.TrySetCanceled(cancellationToken));
+          await _release.Task.ConfigureAwait(false);
+          throw new IOException("Write stream closed.");
+        }
+      }
+
+      public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        => new ValueTask(WriteAsync(buffer.ToArray(), 0, buffer.Length, cancellationToken));
+    }
   }
 }
