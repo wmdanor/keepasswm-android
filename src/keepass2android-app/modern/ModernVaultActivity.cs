@@ -1423,6 +1423,14 @@ namespace keepass2android.modern
       catch
       {
       }
+
+      try
+      {
+        callback.Dispose();
+      }
+      catch
+      {
+      }
 #endif
     }
 

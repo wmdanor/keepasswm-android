@@ -633,7 +633,8 @@ namespace Kp2aModern.Tests
       Assert.DoesNotContain("SECRET", bareNested, StringComparison.Ordinal);
 
       // Narrowed ServerFileMissing does not misclassify SSH key or host errors
-      Assert.Equal(SyncErrorKind.Other, SyncStatusEvaluator.ClassifyError(null, "SSH key does not exist"));
+      Assert.Equal(SyncErrorKind.SignInRefused, SyncStatusEvaluator.ClassifyError(null, "SSH key does not exist"));
+      Assert.Equal(SyncErrorKind.Other, SyncStatusEvaluator.ClassifyError(null, "Host does not exist"));
       Assert.Equal(SyncErrorKind.ServerFileMissing, SyncStatusEvaluator.ClassifyError(null, "Remote file does not exist"));
     }
 
@@ -643,17 +644,24 @@ namespace Kp2aModern.Tests
       string repeatedQuoteUrl = string.Concat(System.Linq.Enumerable.Repeat("a://\"_", 10_000));
       string repeatedBareCreds = string.Concat(System.Linq.Enumerable.Repeat("a:b@c.d ", 8_000));
       string repeatedQuotedBare = string.Concat(System.Linq.Enumerable.Repeat("'a:b@c.d' ", 8_000));
+      string repeatedUnclosedQuoteBare = string.Concat(System.Linq.Enumerable.Repeat("'a@b.c\" ", 8_000));
+      string repeatedUnclosedQuoteParen = string.Concat(System.Linq.Enumerable.Repeat("'a@b.c) ", 8_000)) + " 'https://x.example/db'";
 
       var sw = System.Diagnostics.Stopwatch.StartNew();
       string r1 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedQuoteUrl);
       string r2 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedBareCreds);
       string r3 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedQuotedBare);
+      string r4 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedUnclosedQuoteBare);
+      string r5 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedUnclosedQuoteParen);
       sw.Stop();
 
       Assert.True(sw.ElapsedMilliseconds < 2_000, $"Expected linear-time redaction, took {sw.ElapsedMilliseconds} ms.");
       Assert.True(r1.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
       Assert.True(r2.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
       Assert.True(r3.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+      Assert.True(r4.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+      Assert.True(r5.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+      Assert.Equal(SyncErrorKind.SignInRefused, SyncStatusEvaluator.ClassifyError(null, "SSH key: no such file or directory"));
     }
   }
 }

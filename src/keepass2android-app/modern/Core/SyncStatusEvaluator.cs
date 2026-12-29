@@ -266,6 +266,8 @@ namespace keepass2android.modern.Core
       var sb = new StringBuilder(text.Length);
       int emitted = 0;
       int minBareFloor = 0;
+      int singleQuoteNoCloseEnd = -1;
+      int doubleQuoteNoCloseEnd = -1;
       int i = 0;
 
       while (i < text.Length)
@@ -276,7 +278,12 @@ namespace keepass2android.modern.Core
         if ((c == '"' || c == '\'')
             && TryFindLeadingUrlScheme(text, i + 1, text.Length, out int quotedSep))
         {
-          int close = FindQuotedUrlClose(text, quotedSep + 3, c);
+          int close = FindQuotedUrlClose(
+              text,
+              quotedSep + 3,
+              c,
+              ref singleQuoteNoCloseEnd,
+              ref doubleQuoteNoCloseEnd);
           if (close > i + 4)
           {
             sb.Append(text, emitted, i - emitted);
@@ -324,7 +331,7 @@ namespace keepass2android.modern.Core
             {
               bool inSingleQuote = credStart > floor && text[credStart - 1] == '\'';
               int clauseLimit = inSingleQuote
-                  ? FindSingleQuotedBareEnd(text, hostEnd)
+                  ? FindSingleQuotedBareEnd(text, hostEnd, ref singleQuoteNoCloseEnd, ref doubleQuoteNoCloseEnd)
                   : FindUnquotedClauseLimit(text, hostEnd);
               int credEnd = FindUrlEndWithinClause(text, hostEnd, clauseLimit, initialEnd: hostEnd);
 
@@ -351,19 +358,40 @@ namespace keepass2android.modern.Core
       return sb.ToString();
     }
 
-    private static int FindSingleQuotedBareEnd(string text, int hostEnd)
+    private static int FindSingleQuotedBareEnd(
+        string text,
+        int hostEnd,
+        ref int singleQuoteNoCloseEnd,
+        ref int doubleQuoteNoCloseEnd)
     {
-      int close = FindQuotedUrlClose(text, hostEnd, '\'');
+      int close = FindQuotedUrlClose(text, hostEnd, '\'', ref singleQuoteNoCloseEnd, ref doubleQuoteNoCloseEnd);
       return close >= hostEnd ? close : FindUnquotedClauseLimit(text, hostEnd);
     }
 
-    private static int FindQuotedUrlClose(string text, int scanStart, char quoteChar)
+    private static int FindQuotedUrlClose(
+        string text,
+        int scanStart,
+        char quoteChar,
+        ref int singleQuoteNoCloseEnd,
+        ref int doubleQuoteNoCloseEnd)
     {
       if (scanStart >= text.Length)
         return -1;
 
       if (quoteChar == '"')
-        return text.IndexOf('"', scanStart);
+      {
+        if (scanStart < doubleQuoteNoCloseEnd)
+          return -1;
+        int dblClose = text.IndexOf('"', scanStart);
+        if (dblClose < 0)
+          doubleQuoteNoCloseEnd = text.Length;
+        return dblClose;
+      }
+
+      // If an earlier left-to-right scan already proved no closing single quote exists before
+      // singleQuoteNoCloseEnd, skip rescanning in O(1) so unclosed quotes never go quadratic.
+      if (scanStart < singleQuoteNoCloseEnd)
+        return -1;
 
       // Single quotes (apostrophes) are legal unencoded RFC 3986 sub-delims in userinfo,
       // paths, and query values (e.g. Bob's Vault, ?token=a'b, passwords containing 'word').
@@ -372,6 +400,7 @@ namespace keepass2android.modern.Core
       // continues before the next clause delimiter or next separate quoted phrase.
       int bestClose = -1;
       bool sawUrlMarkerSinceBestClose = false;
+      int stopPos = text.Length;
       for (int j = scanStart; j < text.Length; j++)
       {
         char ch = text[j];
@@ -382,6 +411,7 @@ namespace keepass2android.modern.Core
           if ((j == scanStart || !IsQueryValuePrefix(text[j - 1]))
               && TryFindLeadingUrlScheme(text, j + 1, text.Length, out _))
           {
+            stopPos = j;
             break;
           }
 
@@ -397,6 +427,7 @@ namespace keepass2android.modern.Core
                 && (text[j + 1] == ':' || text[j + 1] == ';' || text[j + 1] == ',')
                 && text[j + 2] == ' ')
             {
+              stopPos = j;
               break;
             }
             continue;
@@ -405,7 +436,10 @@ namespace keepass2android.modern.Core
           // Opening a new quoted phrase after an already-found closing quote with no intervening
           // URL structure: stop immediately so repeated single-quoted credentials stay O(1) each.
           if (bestClose >= 0 && !sawUrlMarkerSinceBestClose && j > bestClose && IsOpeningQuotePrefix(text[j - 1]))
+          {
+            stopPos = j;
             break;
+          }
 
           continue;
         }
@@ -413,7 +447,10 @@ namespace keepass2android.modern.Core
         if (bestClose >= 0)
         {
           if ((ch == ':' || ch == ';' || ch == ',') && j + 1 < text.Length && text[j + 1] == ' ')
+          {
+            stopPos = j;
             break;
+          }
 
           if (ch == '@' || ch == '/' || ch == '?' || ch == '&' || ch == '='
               || (ch == '.' && MatchesVaultExtensionAt(text, j, text.Length)))
@@ -421,6 +458,11 @@ namespace keepass2android.modern.Core
             sawUrlMarkerSinceBestClose = true;
           }
         }
+      }
+
+      if (bestClose < 0 && stopPos > singleQuoteNoCloseEnd)
+      {
+        singleQuoteNoCloseEnd = stopPos;
       }
 
       return bestClose;
@@ -850,7 +892,7 @@ namespace keepass2android.modern.Core
 
     private static SyncErrorKind ClassifyExceptionChain(Exception root)
     {
-      var seen = new HashSet<Exception>();
+      var seen = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
       var stack = new Stack<Exception>();
       stack.Push(root);
 
@@ -947,7 +989,7 @@ namespace keepass2android.modern.Core
 
       if (ex != null)
       {
-        var seen = new HashSet<Exception>();
+        var seen = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
         var stack = new Stack<Exception>();
         stack.Push(ex);
         while (stack.Count > 0)
@@ -988,22 +1030,6 @@ namespace keepass2android.modern.Core
         return SyncErrorKind.Other;
 
       if (ContainsAny(lower,
-          "ssh_fx_no_such_file",
-          "no such file",
-          "file not found",
-          "not on the server",
-          "server file missing",
-          "file does not exist",
-          "path does not exist",
-          "document does not exist",
-          "http 404",
-          "status 404",
-          "404 not found"))
-      {
-        return SyncErrorKind.ServerFileMissing;
-      }
-
-      if (ContainsAny(lower,
           "auth fail",
           "auth cancel",
           "authentication fail",
@@ -1018,6 +1044,7 @@ namespace keepass2android.modern.Core
           "unknownhostkey",
           "reject hostkey",
           "host key",
+          "ssh key",
           "vault ssh key unavailable",
           "no valid ssh private key",
           "failed to load vault ssh key",
@@ -1030,6 +1057,22 @@ namespace keepass2android.modern.Core
           "403 forbidden"))
       {
         return SyncErrorKind.SignInRefused;
+      }
+
+      if (ContainsAny(lower,
+          "ssh_fx_no_such_file",
+          "no such file",
+          "file not found",
+          "not on the server",
+          "server file missing",
+          "file does not exist",
+          "path does not exist",
+          "document does not exist",
+          "http 404",
+          "status 404",
+          "404 not found"))
+      {
+        return SyncErrorKind.ServerFileMissing;
       }
 
       if (ContainsAny(lower,
