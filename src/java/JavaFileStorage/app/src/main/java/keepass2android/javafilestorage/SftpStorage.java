@@ -102,8 +102,8 @@ public class SftpStorage extends JavaFileStorageBase {
 	public static final int DEFAULT_SFTP_PORT = 22;
 	public static final int UNSET_SFTP_CONNECT_TIMEOUT = -1;
 	private static final String SFTP_CONNECT_TIMEOUT_OPTION_NAME = "connectTimeout";
-	private static final String SFTP_KEYNAME_OPTION_NAME = "key";
-	private static final String SFTP_KEYPASSPHRASE_OPTION_NAME = "phrase";
+	static final String SFTP_KEYNAME_OPTION_NAME = "key";
+	static final String SFTP_KEYPASSPHRASE_OPTION_NAME = "phrase";
 	public static final String VAULT_KEY_PREFIX = "vault:";
 
 	public static final String SSH_CFG_KEX = "kex";
