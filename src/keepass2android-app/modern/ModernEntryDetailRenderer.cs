@@ -65,6 +65,7 @@ namespace keepass2android.modern
     private readonly Action<string>? _onViewAttachmentClicked;
     private readonly Action? _onSaveAsTemplateClicked;
     private readonly Action? _onRestoreRecycledClicked;
+    private readonly Action? _onMoveRecycledClicked;
     private readonly Action? _onDeletePermanentlyClicked;
 
     private readonly PasswordFont _passwordFont = new PasswordFont();
@@ -102,7 +103,8 @@ namespace keepass2android.modern
         Action<string>? onViewAttachmentClicked = null,
         Action? onSaveAsTemplateClicked = null,
         Action? onRestoreRecycledClicked = null,
-        Action? onDeletePermanentlyClicked = null)
+        Action? onDeletePermanentlyClicked = null,
+        Action? onMoveRecycledClicked = null)
     {
       _activity = activity;
       _db = db;
@@ -119,6 +121,7 @@ namespace keepass2android.modern
       _onViewAttachmentClicked = onViewAttachmentClicked;
       _onSaveAsTemplateClicked = onSaveAsTemplateClicked;
       _onRestoreRecycledClicked = onRestoreRecycledClicked;
+      _onMoveRecycledClicked = onMoveRecycledClicked;
       _onDeletePermanentlyClicked = onDeletePermanentlyClicked;
     }
 
@@ -366,16 +369,27 @@ namespace keepass2android.modern
       msg.SetTextColor(ColorToken(Resource.Color.modern_danger));
       banner.AddView(msg);
 
-      if (_db.CanWrite && (_onRestoreRecycledClicked != null || _onDeletePermanentlyClicked != null))
+      if (_db.CanWrite && (_onRestoreRecycledClicked != null || _onMoveRecycledClicked != null || _onDeletePermanentlyClicked != null))
       {
         var row = new ModernFlowLayout(_activity, Dp(8), Dp(8));
         row.SetPadding(0, Dp(10), 0, 0);
 
         if (_onRestoreRecycledClicked != null)
         {
-          var restoreBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_restore_ellipsis), isPrimary: true);
+          bool hasDirectRestore = ModernVaultActions.ResolvePreviousParentGroup(_db, _entry) != null;
+          int restoreLabelRes = hasDirectRestore
+              ? Resource.String.modern_restore
+              : Resource.String.modern_restore_ellipsis;
+          var restoreBtn = CreateSmallButton(_activity.GetString(restoreLabelRes), isPrimary: true);
           restoreBtn.Click += (s, e) => _onRestoreRecycledClicked.Invoke();
           row.AddView(restoreBtn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
+        }
+
+        if (_onMoveRecycledClicked != null)
+        {
+          var moveBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_move_ellipsis), isPrimary: false);
+          moveBtn.Click += (s, e) => _onMoveRecycledClicked.Invoke();
+          row.AddView(moveBtn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
         }
 
         if (_onDeletePermanentlyClicked != null)

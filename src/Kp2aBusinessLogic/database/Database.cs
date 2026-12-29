@@ -360,9 +360,24 @@ namespace keepass2android
     /// <param name="hasOwnVersion">True if this device wrote a version which the other one may not contain</param>
     public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion)
     {
-      PwDatabase other = OpenOtherVersion(otherVersion);
-      return other.MasterKey != KpDatabase.MasterKey
-             || (hasOwnVersion && !DatabaseComparison.ContainsAllChanges(other, KpDatabase));
+      return NeedsMergeWith(otherVersion, hasOwnVersion, out _);
+    }
+
+    public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion, out SyncDiffSnapshot remoteSnapshot)
+    {
+      PwDatabase? other = null;
+      try
+      {
+        other = OpenOtherVersion(otherVersion);
+        bool localProtectTitle = KpDatabase?.MemoryProtection?.ProtectTitle == true;
+        remoteSnapshot = CaptureSyncDiffSnapshot(other, forceProtectTitle: localProtectTitle);
+        return other.MasterKey != KpDatabase.MasterKey
+               || (hasOwnVersion && !DatabaseComparison.ContainsAllChanges(other, KpDatabase));
+      }
+      finally
+      {
+        other?.Close();
+      }
     }
 
     /// <summary>
@@ -488,6 +503,15 @@ namespace keepass2android
         Stream otherVersion,
         bool ownKeyWinsTie = false)
     {
+      return RunReadOnlyShadowCheck(otherVersion, ownKeyWinsTie, out _);
+    }
+
+    public KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheck(
+        Stream otherVersion,
+        bool ownKeyWinsTie,
+        out SyncDiffSnapshot? remoteSnapshot)
+    {
+      remoteSnapshot = null;
       if (otherVersion == null)
         return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
 
@@ -540,6 +564,9 @@ namespace keepass2android
           return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
         }
 
+        remoteSnapshot = CaptureSyncDiffSnapshot(
+            remoteClone,
+            forceProtectTitle: localClone.MemoryProtection?.ProtectTitle == true);
         return RunReadOnlyShadowCheckOnClones(localClone, remoteClone, ownKeyWinsTie);
       }
       catch (Exception)
@@ -716,6 +743,138 @@ namespace keepass2android
       GroupsById.Clear();
       Elements.Clear();
       PopulateGlobals(Root);
+    }
+
+    /// <summary>
+    /// Captures a lightweight, strictly non-secret snapshot (entry titles, group names, UUIDs,
+    /// UTC-second timestamps, and Recycle Bin membership) for computing the in-memory last-sync
+    /// change summary. Never reads passwords, usernames, notes, URLs, or protected title fields.
+    /// </summary>
+    public SyncDiffSnapshot CaptureSyncDiffSnapshot()
+    {
+      var rwLock = _app?.DatabasesBackgroundModificationLock;
+      bool acquired = false;
+      if (rwLock != null && !rwLock.IsReadLockHeld && !rwLock.IsWriteLockHeld)
+      {
+        rwLock.EnterReadLock();
+        acquired = true;
+      }
+      try
+      {
+        object? editLock = _app?.LiveDatabaseEditLock;
+        if (editLock != null)
+        {
+          lock (editLock)
+          {
+            return CaptureSyncDiffSnapshot(KpDatabase);
+          }
+        }
+        return CaptureSyncDiffSnapshot(KpDatabase);
+      }
+      finally
+      {
+        if (acquired)
+          rwLock!.ExitReadLock();
+      }
+    }
+
+    /// <summary>
+    /// Opens another version of this database from <paramref name="otherVersion"/> and captures
+    /// its lightweight non-secret snapshot for sync change diffing.
+    /// </summary>
+    public SyncDiffSnapshot CaptureSyncDiffSnapshotFromStream(Stream otherVersion, bool ownKeyWinsTie = false)
+    {
+      if (otherVersion == null)
+        return SyncDiffSnapshot.Empty;
+
+      PwDatabase? other = null;
+      try
+      {
+        other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+        bool localProtectTitle = KpDatabase?.MemoryProtection?.ProtectTitle == true;
+        return CaptureSyncDiffSnapshot(other, forceProtectTitle: localProtectTitle);
+      }
+      finally
+      {
+        other?.Close();
+      }
+    }
+
+    public static SyncDiffSnapshot CaptureSyncDiffSnapshot(PwDatabase? pwDb, bool forceProtectTitle = false)
+    {
+      if (pwDb?.RootGroup == null)
+        return SyncDiffSnapshot.Empty;
+
+      var items = new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase);
+      PwUuid? recycleBinUuid = pwDb.RecycleBinEnabled && pwDb.RecycleBinUuid != null && !pwDb.RecycleBinUuid.Equals(PwUuid.Zero)
+          ? pwDb.RecycleBinUuid
+          : null;
+      bool protectTitle = forceProtectTitle || pwDb.MemoryProtection?.ProtectTitle == true;
+      var visited = new HashSet<PwGroup>();
+
+      CollectDiffItems(pwDb.RootGroup, isRoot: true, insideRecycleBin: false, recycleBinUuid, protectTitle, visited, items);
+      return new SyncDiffSnapshot(items, protectTitle);
+    }
+
+    private static void CollectDiffItems(
+        PwGroup group,
+        bool isRoot,
+        bool insideRecycleBin,
+        PwUuid? recycleBinUuid,
+        bool protectTitle,
+        HashSet<PwGroup> visited,
+        Dictionary<string, SyncDiffItemSnapshot> items)
+    {
+      if (group == null || !visited.Add(group))
+        return;
+
+      bool isRecycleBinGroup = recycleBinUuid != null && group.Uuid.Equals(recycleBinUuid);
+      bool childrenRecycled = insideRecycleBin || isRecycleBinGroup;
+
+      if (!isRoot && !isRecycleBinGroup)
+      {
+        string uuidHex = group.Uuid.ToHexString();
+        string parentHex = group.ParentGroup?.Uuid.ToHexString() ?? string.Empty;
+        items[uuidHex] = new SyncDiffItemSnapshot(
+            uuidHex,
+            isGroup: true,
+            safeTitle: group.Name,
+            lastModUtcSeconds: ToUtcSeconds(group.LastModificationTime),
+            locationChangedUtcSeconds: ToUtcSeconds(group.LocationChanged),
+            isRecycled: insideRecycleBin,
+            parentUuidHex: parentHex);
+      }
+
+      foreach (PwEntry entry in group.Entries)
+      {
+        if (entry == null)
+          continue;
+
+        string uuidHex = entry.Uuid.ToHexString();
+        string parentHex = entry.ParentGroup?.Uuid.ToHexString() ?? group.Uuid.ToHexString();
+        KeePassLib.Security.ProtectedString? titleField = entry.Strings.Get(PwDefs.TitleField);
+        string? safeTitle = (!protectTitle && titleField != null && !titleField.IsProtected)
+            ? titleField.ReadString()
+            : null;
+        items[uuidHex] = new SyncDiffItemSnapshot(
+            uuidHex,
+            isGroup: false,
+            safeTitle: safeTitle,
+            lastModUtcSeconds: ToUtcSeconds(entry.LastModificationTime),
+            locationChangedUtcSeconds: ToUtcSeconds(entry.LocationChanged),
+            isRecycled: childrenRecycled,
+            parentUuidHex: parentHex);
+      }
+
+      foreach (PwGroup child in group.Groups)
+      {
+        CollectDiffItems(child, isRoot: false, insideRecycleBin: childrenRecycled, recycleBinUuid, protectTitle, visited, items);
+      }
+    }
+
+    private static long ToUtcSeconds(DateTime time)
+    {
+      return TimeUtil.ToUtc(time, true).Ticks / TimeSpan.TicksPerSecond;
     }
   }
 

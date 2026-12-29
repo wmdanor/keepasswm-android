@@ -102,5 +102,65 @@ namespace Kp2aModern.Tests
               liveDeleteOpCanRecycle,
               allItemsStillLive));
     }
+
+    [Fact]
+    public void PlanRestore_DirectRestoresWhenAllOriginalFoldersExist_AndFallsBackToPickerOtherwise()
+    {
+      // Single item with valid original folder -> 1-tap DirectRestore
+      RestorePlan single = RecycleBinHelper.PlanRestore(new[]
+      {
+        new RestoreItemCandidate("e1", "folder-work", true)
+      });
+      Assert.Equal(RestorePlanKind.DirectRestore, single.Kind);
+      Assert.Equal("folder-work", single.SingleTargetFolderId);
+      Assert.Equal("folder-work", single.TargetFolderIdsByItemId["e1"]);
+
+      // Multiple items from same folder -> DirectRestore with SingleTargetFolderId
+      RestorePlan sameFolder = RecycleBinHelper.PlanRestore(new[]
+      {
+        new RestoreItemCandidate("e1", "folder-work", true),
+        new RestoreItemCandidate("e2", "folder-work", true)
+      });
+      Assert.Equal(RestorePlanKind.DirectRestore, sameFolder.Kind);
+      Assert.Equal("folder-work", sameFolder.SingleTargetFolderId);
+
+      // Multiple items from different folders -> DirectRestore with per-item targets
+      RestorePlan mixedFolders = RecycleBinHelper.PlanRestore(new[]
+      {
+        new RestoreItemCandidate("e1", "folder-work", true),
+        new RestoreItemCandidate("e2", "folder-finance", true)
+      });
+      Assert.Equal(RestorePlanKind.DirectRestore, mixedFolders.Kind);
+      Assert.Null(mixedFolders.SingleTargetFolderId);
+      Assert.Equal("folder-work", mixedFolders.TargetFolderIdsByItemId["e1"]);
+      Assert.Equal("folder-finance", mixedFolders.TargetFolderIdsByItemId["e2"]);
+
+      // Any item missing/deleted/recycled original folder -> NeedsFolderPicker fallback
+      RestorePlan missingOne = RecycleBinHelper.PlanRestore(new[]
+      {
+        new RestoreItemCandidate("e1", "folder-work", true),
+        new RestoreItemCandidate("e2", "folder-deleted", false)
+      });
+      Assert.Equal(RestorePlanKind.NeedsFolderPicker, missingOne.Kind);
+      Assert.Empty(missingOne.TargetFolderIdsByItemId);
+
+      // Legacy entry with no PreviousParentGroup -> NeedsFolderPicker fallback
+      RestorePlan legacy = RecycleBinHelper.PlanRestore(new[]
+      {
+        new RestoreItemCandidate("e1", null, false)
+      });
+      Assert.Equal(RestorePlanKind.NeedsFolderPicker, legacy.Kind);
+
+      // Empty list -> NeedsFolderPicker
+      Assert.Equal(RestorePlanKind.NeedsFolderPicker, RecycleBinHelper.PlanRestore(Array.Empty<RestoreItemCandidate>()).Kind);
+    }
+
+    [Fact]
+    public void FormatRestoredMessage_FormatsSingleSameFolderAndMultiFolderMessages()
+    {
+      Assert.Equal("Restored to Work", RecycleBinHelper.FormatRestoredMessage(1, "Work"));
+      Assert.Equal("Restored 3 items to Work", RecycleBinHelper.FormatRestoredMessage(3, "Work"));
+      Assert.Equal("Restored 3 items to their original folders", RecycleBinHelper.FormatRestoredMessage(3, null));
+    }
   }
 }

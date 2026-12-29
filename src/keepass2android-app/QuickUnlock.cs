@@ -454,16 +454,51 @@ namespace keepass2android
     {
       App.Kp2a.UnlockDatabase();
 
-      if (PreferenceManager.GetDefaultSharedPreferences(this)
-                               .GetBoolean(GetString(Resource.String.SyncAfterQuickUnlock_key), false))
+      var currentDb = App.Kp2a.CurrentDb;
+      if (currentDb != null)
       {
-        new SyncUtil(this).StartSynchronizeDatabase(App.Kp2a.CurrentDb, false);
+        var saveStatus = App.Kp2a.SaveCoordinator.GetStatus(currentDb.Ioc);
+        if (saveStatus.HasFailedSave)
+        {
+          App.Kp2a.RetryBackgroundSave(currentDb);
+        }
+        else if (!saveStatus.IsSaving && !currentDb.SynchronizationRunning && !App.Kp2a.OfflineMode)
+        {
+          var prefs = PreferenceManager.GetDefaultSharedPreferences(this);
+          bool syncAfterQuickUnlock = prefs != null
+              ? SyncPreferencesPolicy.ReadSyncAfterQuickUnlock(
+                  prefs.GetBoolean,
+                  GetString(Resource.String.SyncAfterQuickUnlock_key))
+              : SyncPreferencesPolicy.DefaultSyncAfterQuickUnlock;
+
+          bool hasPendingLocal = currentDb.SynchronizationPending;
+          if (!hasPendingLocal && currentDb.Ioc != null)
+          {
+            try
+            {
+              if (App.Kp2a.GetFileStorage(currentDb.Ioc) is keepass2android.Io.CachingFileStorage cachingStorage)
+              {
+                hasPendingLocal = cachingStorage.HasLocalChanges(currentDb.Ioc)
+                    || cachingStorage.HasUnmergedCopies(currentDb.Ioc);
+              }
+            }
+            catch
+            {
+            }
+          }
+
+          if (syncAfterQuickUnlock || hasPendingLocal)
+          {
+            new SyncUtil(this).StartSynchronizeDatabase(currentDb, false);
+          }
+          else
+          {
+            keepass2android.modern.ModernSyncStatusTracker.SuppressNextResumeAutoSync(currentDb.Ioc);
+          }
+        }
       }
 
       Finish();
-
-
-
     }
 
     private string ExpectedPasswordPart

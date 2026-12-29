@@ -32,6 +32,7 @@ namespace keepass2android
   {
     private readonly IKp2aApp _app;
 
+    public Exception LastSyncException { get; private set; }
 
     public CheckDatabaseForChanges(IKp2aApp app, OnOperationFinishedHandler operationFinishedHandler)
         : base(app, operationFinishedHandler)
@@ -79,7 +80,8 @@ namespace keepass2android
       }
       catch (Exception e)
       {
-        Finish(false, ExceptionUtil.GetErrorMessage(e));
+        LastSyncException = e;
+        Finish(false, ExceptionUtil.GetErrorMessage(e), exception: e);
       }
 
     }

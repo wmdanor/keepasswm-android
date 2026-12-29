@@ -481,7 +481,13 @@ namespace keepass2android
 
     public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion)
     {
+      return NeedsMergeWith(otherVersion, hasOwnVersion, out _);
+    }
+
+    public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion, out SyncDiffSnapshot remoteSnapshot)
+    {
       var other = OpenOtherVersion(otherVersion);
+      remoteSnapshot = other.CaptureSyncDiffSnapshot();
       if (other.MasterKey != MasterKey)
         return true;
       if (!hasOwnVersion)
@@ -537,22 +543,71 @@ namespace keepass2android
         Stream otherVersion,
         bool ownKeyWinsTie = false)
     {
+      return RunReadOnlyShadowCheck(otherVersion, ownKeyWinsTie, out _);
+    }
+
+    public KeePassLib.KeepasswmCore.ShadowComparisonResult RunReadOnlyShadowCheck(
+        Stream otherVersion,
+        bool ownKeyWinsTie,
+        out SyncDiffSnapshot? remoteSnapshot)
+    {
+      remoteSnapshot = null;
       if (otherVersion == null)
         return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
 
+      Database other;
       try
       {
-        OpenOtherVersion(otherVersion, ownKeyWinsTie);
+        other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
       }
       catch (InvalidCompositeKeyException)
       {
         return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
       }
 
+      remoteSnapshot = other.CaptureSyncDiffSnapshot();
       ReadOnlyShadowCheckCallCount++;
       return ShadowCheckProvider != null
           ? ShadowCheckProvider()
           : new KeePassLib.KeepasswmCore.ShadowComparisonResult { Matched = true };
+    }
+
+    public SyncDiffSnapshot CaptureSyncDiffSnapshot()
+    {
+      var items = new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase);
+      foreach (string line in Lines)
+      {
+        int eq = line.IndexOf('=');
+        string id = eq > 0 ? line[..eq] : line;
+        string rest = eq > 0 ? line[(eq + 1)..] : line;
+        int pipe = rest.IndexOf('|');
+        string title = pipe > 0 ? rest[..pipe] : rest;
+        long ver = pipe > 0 && long.TryParse(rest[(pipe + 1)..], out long parsed) ? parsed : 1L;
+        items[id] = new SyncDiffItemSnapshot(
+            uuidHex: id,
+            isGroup: false,
+            safeTitle: title,
+            lastModUtcSeconds: ver,
+            locationChangedUtcSeconds: 1L,
+            isRecycled: false,
+            parentUuidHex: "root");
+      }
+      return new SyncDiffSnapshot(items);
+    }
+
+    public SyncDiffSnapshot? CaptureSyncDiffSnapshotFromStream(Stream otherVersion, bool ownKeyWinsTie = false)
+    {
+      if (otherVersion == null)
+        return null;
+      try
+      {
+        var other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+        return other.CaptureSyncDiffSnapshot();
+      }
+      catch
+      {
+        return null;
+      }
     }
 
     public int SaveCount { get; private set; }

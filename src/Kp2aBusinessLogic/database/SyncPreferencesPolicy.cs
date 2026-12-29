@@ -20,13 +20,14 @@ using System;
 namespace keepass2android
 {
   /// <summary>
-  /// Single source of truth for the "synchronize offline cache in background" preference default.
+  /// Single source of truth for background and QuickUnlock sync preference defaults.
   /// Unset preferences default to enabled (<c>true</c>), while any value explicitly saved by the
   /// user (<c>true</c> or <c>false</c>) is preserved unchanged.
   /// </summary>
   public static class SyncPreferencesPolicy
   {
     public const bool DefaultSyncInBackground = true;
+    public const bool DefaultSyncAfterQuickUnlock = true;
 
     public static bool ResolveSyncInBackground(bool? storedValue)
     {
@@ -41,6 +42,21 @@ namespace keepass2android
         throw new ArgumentException("Preference key must not be empty.", nameof(key));
 
       return getBooleanPreference(key, DefaultSyncInBackground);
+    }
+
+    public static bool ResolveSyncAfterQuickUnlock(bool? storedValue)
+    {
+      return storedValue ?? DefaultSyncAfterQuickUnlock;
+    }
+
+    public static bool ReadSyncAfterQuickUnlock(Func<string, bool, bool> getBooleanPreference, string key)
+    {
+      if (getBooleanPreference == null)
+        throw new ArgumentNullException(nameof(getBooleanPreference));
+      if (string.IsNullOrEmpty(key))
+        throw new ArgumentException("Preference key must not be empty.", nameof(key));
+
+      return getBooleanPreference(key, DefaultSyncAfterQuickUnlock);
     }
   }
 }

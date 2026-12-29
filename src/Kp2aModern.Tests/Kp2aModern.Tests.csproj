@@ -25,6 +25,7 @@
     <Compile Include="..\Kp2aBusinessLogic\UiStringKey.cs" Link="Sync\UiStringKey.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\BackgroundSaveCoordinator.cs" Link="Sync\BackgroundSaveCoordinator.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\OtherVersionState.cs" Link="Sync\OtherVersionState.cs" />
+    <Compile Include="..\Kp2aBusinessLogic\database\SyncChangeTracker.cs" Link="Sync\SyncChangeTracker.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\SyncPreferencesPolicy.cs" Link="Sync\SyncPreferencesPolicy.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\SynchronizeCachedDatabase.cs" Link="Sync\SynchronizeCachedDatabase.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\edit\DatabaseModificationWatcher.cs" Link="Sync\DatabaseModificationWatcher.cs" />
@@ -68,6 +69,10 @@
     <Compile Include="..\keepass2android-app\modern\Core\FolderPickerModel.cs" Link="Core\FolderPickerModel.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\BrowseScrollState.cs" Link="Core\BrowseScrollState.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\RecycleBinHelper.cs" Link="Core\RecycleBinHelper.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\SyncStatusEvaluator.cs" Link="Core\SyncStatusEvaluator.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\SyncStatusTrackerStore.cs" Link="Core\SyncStatusTrackerStore.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\AutoSyncTriggerPolicy.cs" Link="Core\AutoSyncTriggerPolicy.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\ToolsGeneratorState.cs" Link="Core\ToolsGeneratorState.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1526,6 +1526,104 @@ namespace Kp2aModern.Tests
       Assert.False(_app.Storage().HasOwnVersion(_app.Database.Ioc));
     }
 
+    private (bool Success, string? Message, SynchronizeCachedDatabase Task) SyncDetailed()
+    {
+      using var done = new ManualResetEventSlim();
+      (bool, string?) result = default;
+      var syncTask = new SynchronizeCachedDatabase(_app, _app.Database, new ActionOnOperationFinished(_app, (success, message, _) =>
+      {
+        result = (success, message);
+        done.Set();
+      }), new BackgroundDatabaseModificationLocker(_app));
+      syncTask.Run();
+      Assert.True(done.Wait(TimeSpan.FromSeconds(10)), "The synchronization did not finish");
+      return (result.Item1, result.Item2, syncTask);
+    }
+
+    [Fact]
+    public void CachingFileStorage_TryGetVersionHashes_TracksSyncedAndLocalDivergence()
+    {
+      var storage = _app.Storage();
+      Assert.True(storage.TryGetVersionHashes(_app.Database.Ioc, out string? localHash, out string? baseHash));
+      Assert.False(string.IsNullOrWhiteSpace(localHash));
+      Assert.Equal(baseHash, localHash);
+
+      EditOffline("offline-edit");
+
+      var afterEditStorage = _app.Storage();
+      Assert.True(afterEditStorage.TryGetVersionHashes(_app.Database.Ioc, out string? editedLocalHash, out string? editedBaseHash));
+      Assert.Equal(baseHash, editedBaseHash);
+      Assert.NotEqual(editedBaseHash, editedLocalHash);
+
+      var eval = keepass2android.modern.Core.SyncStatusEvaluator.Evaluate(new keepass2android.modern.Core.SyncStatusInput
+      {
+        HasSyncBaseline = true,
+        BaseVersionHash = editedBaseHash,
+        LocalVersionHash = editedLocalHash,
+        ObservedServerHash = editedBaseHash,
+        HasLocalChanges = afterEditStorage.HasLocalChanges(_app.Database.Ioc)
+      });
+      Assert.Equal(keepass2android.modern.Core.DetailedSyncStatus.LocalChanged, eval.Status);
+      Assert.Equal("Changes here to upload", eval.Title);
+    }
+
+    [Fact]
+    public void Sync_PopulatesChangeSummaryAndObservedRemoteHashForPullPushAndMerge()
+    {
+      // 1. Remote-only pull produces Received change summary and matching observed remote hash.
+      _server.Content = Text("shared", "desktop-entry");
+      var pull = SyncDetailed();
+      Assert.True(pull.Success);
+      Assert.NotNull(pull.Task.ObservedRemoteHash);
+      Assert.NotNull(pull.Task.LastChangeSummary);
+      Assert.True(pull.Task.LastChangeSummary!.HasChanges);
+      Assert.Equal(1, pull.Task.LastChangeSummary.AddedCount);
+      Assert.Contains(pull.Task.LastChangeSummary.Items,
+          i => i.SafeLabel == "desktop-entry" && i.Action == SyncChangeAction.Added && i.Direction == SyncChangeDirection.Received);
+
+      // 2. Local-only offline edit followed by sync produces Sent change summary.
+      EditOffline("phone-entry");
+      var push = SyncDetailed();
+      Assert.True(push.Success);
+      Assert.NotNull(push.Task.LastChangeSummary);
+      Assert.True(push.Task.LastChangeSummary!.HasChanges);
+      Assert.Equal(1, push.Task.LastChangeSummary.AddedCount);
+      Assert.Contains(push.Task.LastChangeSummary.Items,
+          i => i.SafeLabel == "phone-entry" && i.Action == SyncChangeAction.Added && i.Direction == SyncChangeDirection.Sent);
+
+      // 3. Concurrent edits on both sides produce merged summary containing both Received and Sent items.
+      EditOffline("phone-both");
+      _server.Content = Text("shared", "desktop-entry", "phone-entry", "desktop-both");
+      var merged = SyncDetailed();
+      Assert.True(merged.Success);
+      Assert.NotNull(merged.Task.LastChangeSummary);
+      Assert.Equal(2, merged.Task.LastChangeSummary!.AddedCount);
+      Assert.Contains(merged.Task.LastChangeSummary.Items,
+          i => i.SafeLabel == "desktop-both" && i.Direction == SyncChangeDirection.Received);
+      Assert.Contains(merged.Task.LastChangeSummary.Items,
+          i => i.SafeLabel == "phone-both" && i.Direction == SyncChangeDirection.Sent);
+    }
+
+    [Fact]
+    public void Sync_ReportsRemoteFileMissingAndCapturesLastSyncException()
+    {
+      _server.Content = null;
+      _app.Answer = false; // Decline re-uploading missing file
+      var missing = SyncDetailed();
+      Assert.False(missing.Success);
+      Assert.True(missing.Task.RemoteFileMissing);
+
+      // Broken stream simulates network drop -> captures IOException -> ServerUnreachable.
+      _server.Content = Text("shared", "newer-remote");
+      _server.BreaksWhileReading = true;
+      var broken = SyncDetailed();
+      Assert.False(broken.Success);
+      Assert.NotNull(broken.Task.LastSyncException);
+      Assert.Equal(
+          keepass2android.modern.Core.SyncErrorKind.ServerUnreachable,
+          keepass2android.modern.Core.SyncStatusEvaluator.ClassifyError(broken.Task.LastSyncException, broken.Message));
+    }
+
     private sealed class InterruptAfterMergeWatcher(IDatabaseModificationWatcher inner) : IDatabaseModificationWatcher
     {
       public void BeforeModifyDatabases() => inner.BeforeModifyDatabases();

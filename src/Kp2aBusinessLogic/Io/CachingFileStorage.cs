@@ -981,6 +981,44 @@ namespace keepass2android.Io
         return File.Exists(VersionFilePath(ioc)) ? GetLocalVersionHash(ioc) : null;
     }
 
+    public bool TryGetVersionHashes(IOConnectionInfo ioc, out string localHash, out string baseHash)
+    {
+      localHash = string.Empty;
+      baseHash = string.Empty;
+      if (ioc == null)
+        return false;
+
+      lock (CacheLock)
+      {
+        string versionPath = VersionFilePath(ioc);
+        string basePath = BaseVersionFilePath(ioc);
+        if (!File.Exists(CachedFilePath(ioc)) || !File.Exists(versionPath) || !File.Exists(basePath))
+          return false;
+
+        localHash = File.ReadAllText(versionPath);
+        baseHash = File.ReadAllText(basePath);
+        return true;
+      }
+    }
+
+    public bool HasUnmergedCopies(IOConnectionInfo ioc)
+    {
+      if (ioc == null)
+        return false;
+
+      try
+      {
+        lock (CacheLock)
+        {
+          return GetUnmergedCopies(ioc).Length > 0;
+        }
+      }
+      catch
+      {
+        return false;
+      }
+    }
+
     public bool HasLocalChanges(IOConnectionInfo ioc)
     {
       lock (CacheLock)

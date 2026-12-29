@@ -16,6 +16,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 
 namespace keepass2android.modern.Core
 {
@@ -23,6 +24,25 @@ namespace keepass2android.modern.Core
   {
     MoveToRecycleBin = 0,
     DeletePermanently = 1
+  }
+
+  public enum RestorePlanKind
+  {
+    DirectRestore = 0,
+    NeedsFolderPicker = 1
+  }
+
+  public sealed record RestoreItemCandidate(
+      string ItemId,
+      string? PreviousParentGroupId,
+      bool HasValidPreviousParent);
+
+  public sealed class RestorePlan
+  {
+    public RestorePlanKind Kind { get; init; }
+    public IReadOnlyDictionary<string, string> TargetFolderIdsByItemId { get; init; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    public string? SingleTargetFolderId { get; init; }
   }
 
   /// <summary>
@@ -62,6 +82,67 @@ namespace keepass2android.modern.Core
         return liveMode == DeleteActionMode.MoveToRecycleBin && liveDeleteOpCanRecycle;
 
       return true;
+    }
+
+    /// <summary>
+    /// Plans a Recycle Bin restore: when every item has a valid, non-recycled original folder
+    /// (<c>PreviousParentGroup</c>), restores directly in 1 tap back to each item's original folder;
+    /// otherwise falls back to opening the folder picker so the user chooses where to restore.
+    /// </summary>
+    public static RestorePlan PlanRestore(IReadOnlyList<RestoreItemCandidate>? candidates)
+    {
+      if (candidates == null || candidates.Count == 0)
+        return new RestorePlan { Kind = RestorePlanKind.NeedsFolderPicker };
+
+      var targets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+      string? singleFolderId = null;
+      bool allSameFolder = true;
+
+      foreach (RestoreItemCandidate candidate in candidates)
+      {
+        if (candidate == null
+            || string.IsNullOrWhiteSpace(candidate.ItemId)
+            || !candidate.HasValidPreviousParent
+            || string.IsNullOrWhiteSpace(candidate.PreviousParentGroupId))
+        {
+          return new RestorePlan { Kind = RestorePlanKind.NeedsFolderPicker };
+        }
+
+        targets[candidate.ItemId] = candidate.PreviousParentGroupId;
+        if (singleFolderId == null)
+        {
+          singleFolderId = candidate.PreviousParentGroupId;
+        }
+        else if (!string.Equals(singleFolderId, candidate.PreviousParentGroupId, StringComparison.OrdinalIgnoreCase))
+        {
+          allSameFolder = false;
+        }
+      }
+
+      return new RestorePlan
+      {
+        Kind = RestorePlanKind.DirectRestore,
+        TargetFolderIdsByItemId = targets,
+        SingleTargetFolderId = allSameFolder ? singleFolderId : null
+      };
+    }
+
+    /// <summary>
+    /// Formats a clean plain-text restore toast message for single or multi-item restore.
+    /// </summary>
+    public static string FormatRestoredMessage(int itemCount, string? singleFolderLabel)
+    {
+      string? safeFolder = string.IsNullOrWhiteSpace(singleFolderLabel)
+          ? null
+          : AppPickerFilter.SanitizeDisplayLabel(singleFolderLabel, "Vault Root");
+
+      if (itemCount <= 1)
+        return $"Restored to {safeFolder ?? "Vault Root"}";
+
+      if (safeFolder != null)
+        return $"Restored {itemCount} items to {safeFolder}";
+
+      return $"Restored {itemCount} items to their original folders";
     }
 
     /// <summary>
