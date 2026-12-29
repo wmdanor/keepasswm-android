@@ -474,7 +474,9 @@ namespace keepass2android
           AppTask = new SearchUrlTask()
           {
             UrlToSearchFor = Intent.GetStringExtra(Intent.ExtraText),
-            ActivateKeyboard = activationCondition
+            ActivateKeyboard = activationCondition,
+            AutoReturnFromQuery = false,
+            CopyTotpToClipboard = false
           };
         }
       }
@@ -490,7 +492,9 @@ namespace keepass2android
     {
       base.OnNewIntent(intent);
 
-      // Android's save offer was accepted while the app was already open
+      // Android's save offer was accepted while the app was already open (must originate internally)
+      if (!AppTask.HasValidInternalIpcToken(intent))
+        return;
       if (AppTask.CreateFromIntent(intent) is not SaveLoginTask saveLoginTask)
         return;
 

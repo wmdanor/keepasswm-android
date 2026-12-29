@@ -251,14 +251,98 @@ namespace keepass2android
       return task;
     }
 
+    private const string InternalIpcTokenExtraKey = "KP2A_INTERNAL_IPC_TOKEN";
+    private const string InternalIpcPrefsName = "kp2a_internal_ipc";
+    private const string InternalIpcPrefsTokenKey = "token";
+    private static readonly object InternalIpcTokenLock = new object();
+    private static string _cachedInternalIpcToken;
+
+    private static string GetOrCreateInternalIpcToken()
+    {
+      lock (InternalIpcTokenLock)
+      {
+        if (keepass2android.modern.Core.AppTaskSecurityPolicy.IsValidTokenFormat(_cachedInternalIpcToken))
+          return _cachedInternalIpcToken;
+
+        var ctx = LocaleManager.LocalizedAppContext ?? Application.Context;
+        if (ctx != null)
+        {
+          var prefs = ctx.GetSharedPreferences(InternalIpcPrefsName, FileCreationMode.Private);
+          string existing = prefs?.GetString(InternalIpcPrefsTokenKey, null);
+          if (keepass2android.modern.Core.AppTaskSecurityPolicy.IsValidTokenFormat(existing))
+          {
+            _cachedInternalIpcToken = existing;
+            return _cachedInternalIpcToken;
+          }
+
+          string generated = keepass2android.modern.Core.AppTaskSecurityPolicy.GenerateIpcTokenHex();
+          prefs?.Edit()?.PutString(InternalIpcPrefsTokenKey, generated)?.Commit();
+          _cachedInternalIpcToken = generated;
+          return _cachedInternalIpcToken;
+        }
+
+        _cachedInternalIpcToken = keepass2android.modern.Core.AppTaskSecurityPolicy.GenerateIpcTokenHex();
+        return _cachedInternalIpcToken;
+      }
+    }
+
+    public static bool HasValidInternalIpcToken(Intent intent)
+    {
+      if (intent == null)
+        return false;
+      string provided = intent.GetStringExtra(InternalIpcTokenExtraKey);
+      return keepass2android.modern.Core.AppTaskSecurityPolicy.VerifyIpcToken(GetOrCreateInternalIpcToken(), provided);
+    }
+
     public static AppTask CreateFromIntent(Intent i)
     {
+      if (i == null || !HasValidInternalIpcToken(i))
+      {
+        if (i?.HasExtra(AppTaskKey) == true)
+        {
+          Kp2aLog.Log("Rejected AppTask from Intent without valid internal IPC token.");
+        }
+        return new NullTask();
+      }
       return CreateFromBundle(i.Extras);
     }
 
     public static AppTask CreateFromBundle(Bundle b)
     {
       return CreateFromBundle(b, new NullTask());
+    }
+
+    private static AppTask InstantiateAllowedTask(string taskType)
+    {
+      switch (taskType)
+      {
+        case nameof(NullTask):
+          return new NullTask();
+        case nameof(UnlockThenCloseWithResultTask):
+          return new UnlockThenCloseWithResultTask();
+        case nameof(SearchUrlTask):
+          return new SearchUrlTask();
+        case nameof(OpenSpecificEntryTask):
+          return new OpenSpecificEntryTask();
+        case nameof(AttachFileToEntryTask):
+          return new AttachFileToEntryTask();
+        case nameof(SelectEntryTask):
+          return new SelectEntryTask();
+        case nameof(MoveElementsTask):
+          return new MoveElementsTask();
+        case nameof(CreateEntryThenCloseTask):
+          return new CreateEntryThenCloseTask();
+        case nameof(SaveLoginTask):
+          return new SaveLoginTask();
+        case nameof(OpenLastElementTask):
+          return new OpenLastElementTask();
+        case nameof(NavigateToFolder):
+          return new NavigateToFolder();
+        case nameof(NavigateToFolderAndLaunchMoveElementTask):
+          return new NavigateToFolderAndLaunchMoveElementTask();
+        default:
+          return null;
+      }
     }
 
     public static AppTask CreateFromBundle(Bundle b, AppTask failureReturn)
@@ -273,10 +357,12 @@ namespace keepass2android
 
       try
       {
-        Type type = Type.GetType("keepass2android." + taskType);
-        if (type == null)
+        AppTask task = InstantiateAllowedTask(taskType);
+        if (task == null)
+        {
+          Kp2aLog.Log("Rejected disallowed AppTask type: " + taskType);
           return failureReturn;
-        AppTask task = (AppTask)Activator.CreateInstance(type);
+        }
         task.Setup(b);
         return task;
       }
@@ -293,6 +379,7 @@ namespace keepass2android
     /// </summary>
     public void ToIntent(Intent intent)
     {
+      intent.PutExtra(InternalIpcTokenExtraKey, GetOrCreateInternalIpcToken());
       GetTypeExtra(GetType()).ToIntent(intent);
 
       foreach (IExtra extra in Extras)
@@ -345,9 +432,9 @@ namespace keepass2android
     /// </summary>
     public static bool TryGetFromActivityResult(Intent data, ref AppTask task)
     {
-      if (data == null)
+      if (data == null || !HasValidInternalIpcToken(data))
       {
-        Kp2aLog.Log("TryGetFromActivityResult: no data");
+        Kp2aLog.Log("TryGetFromActivityResult: no data or missing internal IPC token");
         return false;
       }
       AppTask tempTask = CreateFromBundle(data.Extras, null);
@@ -1057,12 +1144,12 @@ namespace keepass2android
     /// True if the login was entered for a website in an app which is not known to belong to it. Then the app may lie about
     /// the website, so the passwords of existing entries must not be replaced.
     /// </summary>
-    public bool DomainIsUnverified { get; set; }
+    public bool DomainIsUnverified { get; set; } = true;
 
     public override void Setup(Bundle b)
     {
       base.Setup(b);
-      DomainIsUnverified = b.GetBoolean(DomainIsUnverifiedKey, false);
+      DomainIsUnverified = b.GetBoolean(DomainIsUnverifiedKey, true);
     }
 
     public override IEnumerable<IExtra> Extras
@@ -1078,7 +1165,17 @@ namespace keepass2android
     /// <summary>Returns a field of the login, or an empty string.</summary>
     public string GetField(string key)
     {
-      return AllFields == null ? string.Empty : new Org.Json.JSONObject(AllFields).OptString(key, string.Empty) ?? string.Empty;
+      if (string.IsNullOrEmpty(AllFields))
+        return string.Empty;
+      try
+      {
+        return new Org.Json.JSONObject(AllFields).OptString(key, string.Empty) ?? string.Empty;
+      }
+      catch (Org.Json.JSONException)
+      {
+        Kp2aLog.Log("SaveLoginTask.GetField: ignored malformed AllFields JSON.");
+        return string.Empty;
+      }
     }
 
     public override void LaunchFirstGroupActivity(Activity act)
@@ -1197,7 +1294,7 @@ namespace keepass2android
     /// <param name="b">The bundle component.</param>
     public override void Setup(Bundle b)
     {
-      int numberOfGroups = b.GetInt(NumberOfGroupsKey);
+      int numberOfGroups = keepass2android.modern.Core.AppTaskSecurityPolicy.ClampGroupCount(b.GetInt(NumberOfGroupsKey));
 
       _fullGroupIds = new LinkedList<String>();
 #if INCLUDE_DEBUG_MOVE_GROUPNAME

@@ -224,15 +224,12 @@ namespace keepass2android.services.Kp2aCredentialProvider
 
           JSONObject jsonOutput = new(outputFields);
           var jsonOutputStr = jsonOutput.ToString();
-          forwardIntent.PutExtra(Strings.ExtraEntryOutputData, jsonOutputStr);
-
-          JSONArray jsonProtectedFields = new(
-            (System.Collections.ICollection)Array.Empty<string>()
-          );
-          forwardIntent.PutExtra(Strings.ExtraProtectedFieldsList, jsonProtectedFields.ToString());
-
-          forwardIntent.PutExtra(AppTask.AppTaskKey, nameof(SaveLoginTask));
-          forwardIntent.PutExtra(CreateEntryThenCloseTask.ShowUserNotificationsKey, "false");
+          new SaveLoginTask
+          {
+            AllFields = jsonOutputStr,
+            ShowUserNotifications = ActivationCondition.Never,
+            DomainIsUnverified = false
+          }.ToIntent(forwardIntent);
           StartChildActivityForResult(forwardIntent, CreateEntryRequestCode);
         }
       }
@@ -736,12 +733,13 @@ namespace keepass2android.services.Kp2aCredentialProvider
     private Intent BuildLaunchIntentToCreatePasskey(JSONObject passkeyFieldsJson)
     {
       var forwardIntent = new Intent(this, typeof(SelectCurrentDbActivity));
-      forwardIntent.PutExtra(Strings.ExtraEntryOutputData, passkeyFieldsJson.ToString());
-      // Must use PutStringArrayListExtra — CreateEntryThenCloseTask.Setup reads these with GetStringArrayList
-      forwardIntent.PutStringArrayListExtra(Strings.ExtraProtectedFieldsList, PasskeyStorage.ProtectedFields.ToList());
-      forwardIntent.PutStringArrayListExtra(CreateEntryThenCloseTask.TagsKey, new List<string> { PasskeyStorage.PasskeyTag });
-      forwardIntent.PutExtra(AppTask.AppTaskKey, nameof(CreateEntryThenCloseTask));
-      forwardIntent.PutExtra(CreateEntryThenCloseTask.ShowUserNotificationsKey, "false");
+      new CreateEntryThenCloseTask
+      {
+        AllFields = passkeyFieldsJson.ToString(),
+        ProtectedFieldsList = PasskeyStorage.ProtectedFields.ToList(),
+        Tags = new List<string> { PasskeyStorage.PasskeyTag },
+        ShowUserNotifications = ActivationCondition.Never
+      }.ToIntent(forwardIntent);
       return forwardIntent;
     }
 

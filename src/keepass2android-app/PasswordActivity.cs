@@ -978,16 +978,15 @@ namespace keepass2android
       //ignore
     }
 
-    public void OnBiometricAuthSucceeded()
+    public void OnBiometricAuthSucceeded(AndroidX.Biometric.BiometricPrompt.CryptoObject cryptoObject)
     {
       var btn = FindViewById<ImageButton>(Resource.Id.fingerprintbtn);
 
-      btn.SetImageResource(Resource.Drawable.ic_fingerprint_success);
-
       try
       {
-        var masterPassword = _biometricDec.DecryptStored(Database.GetFingerprintPrefKey(_ioConnection));
+        var masterPassword = _biometricDec.DecryptStored(Database.GetFingerprintPrefKey(_ioConnection), cryptoObject);
         App.Kp2a.OnUserVerificationSucceeded();
+        btn.SetImageResource(Resource.Drawable.ic_fingerprint_success);
         //first mask the password textedit before assigning the password:
         if (_showPassword)
         {
