@@ -1389,7 +1389,12 @@ namespace keepass2android.modern
         if (cm == null)
           return;
 
-        var callback = new VaultNetworkCallback(this);
+        Android.Net.Network? active = cm.ActiveNetwork;
+        Android.Net.NetworkCapabilities? caps = active != null ? cm.GetNetworkCapabilities(active) : null;
+        bool initiallyUsable = active != null && caps != null && caps.HasCapability(Android.Net.NetCapability.Internet);
+        long? initialHandle = initiallyUsable ? active!.NetworkHandle : (long?)null;
+
+        var callback = new VaultNetworkCallback(this, initiallyUsable, initialHandle);
         cm.RegisterDefaultNetworkCallback(callback);
         _networkCallback = callback;
       }
@@ -1490,11 +1495,13 @@ namespace keepass2android.modern
     private sealed class VaultNetworkCallback : Android.Net.ConnectivityManager.NetworkCallback
     {
       private readonly WeakReference<ModernVaultActivity> _activityRef;
+      private readonly NetworkTransitionTracker _transitionTracker;
       private volatile bool _unregistered;
 
-      public VaultNetworkCallback(ModernVaultActivity activity)
+      public VaultNetworkCallback(ModernVaultActivity activity, bool initiallyUsable, long? initialHandle)
       {
         _activityRef = new WeakReference<ModernVaultActivity>(activity);
+        _transitionTracker = new NetworkTransitionTracker(initiallyUsable, initialHandle);
       }
 
       public void MarkUnregistered()
@@ -1502,10 +1509,19 @@ namespace keepass2android.modern
         _unregistered = true;
       }
 
+      private static long GetNetworkId(Android.Net.Network network)
+      {
+        return OperatingSystem.IsAndroidVersionAtLeast(23) ? network.NetworkHandle : network.GetHashCode();
+      }
+
       public override void OnAvailable(Android.Net.Network network)
       {
         base.OnAvailable(network);
-        if (!_unregistered && _activityRef.TryGetTarget(out var activity))
+        if (_unregistered)
+          return;
+
+        if (_transitionTracker.OnNetworkState(GetNetworkId(network), hasUsableInternet: true)
+            && _activityRef.TryGetTarget(out var activity))
         {
           activity.ScheduleNetworkRestoredSync();
         }
@@ -1514,11 +1530,32 @@ namespace keepass2android.modern
       public override void OnCapabilitiesChanged(Android.Net.Network network, Android.Net.NetworkCapabilities networkCapabilities)
       {
         base.OnCapabilitiesChanged(network, networkCapabilities);
-        if (!_unregistered
-            && networkCapabilities.HasCapability(Android.Net.NetCapability.Internet)
+        if (_unregistered)
+          return;
+
+        bool hasInternet = networkCapabilities.HasCapability(Android.Net.NetCapability.Internet);
+        if (_transitionTracker.OnNetworkState(GetNetworkId(network), hasInternet)
             && _activityRef.TryGetTarget(out var activity))
         {
           activity.ScheduleNetworkRestoredSync();
+        }
+      }
+
+      public override void OnLost(Android.Net.Network network)
+      {
+        base.OnLost(network);
+        if (!_unregistered)
+        {
+          _transitionTracker.OnNetworkLost(GetNetworkId(network));
+        }
+      }
+
+      public override void OnUnavailable()
+      {
+        base.OnUnavailable();
+        if (!_unregistered)
+        {
+          _transitionTracker.OnNetworkUnavailable();
         }
       }
     }

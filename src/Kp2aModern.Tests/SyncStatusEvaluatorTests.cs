@@ -241,6 +241,79 @@ namespace Kp2aModern.Tests
     }
 
     [Fact]
+    public void SanitizeStatusMessage_RedactsIpv6SpacedDirsQueriesBracketsSemicolonsAtPasswordsAndBareSpacedCreds()
+    {
+      // Bracketed IPv6 SFTP URL
+      string ipv6 = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Could not connect to sftp://alice:pass@[2001:db8::1]:2222/srv/vault.kdbx");
+      Assert.DoesNotContain("2001:db8", ipv6, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("2222", ipv6, StringComparison.Ordinal);
+      Assert.DoesNotContain("vault.kdbx", ipv6, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Could not connect to [remote location]", ipv6);
+
+      // Space-containing directory path & query token
+      string spacedDir = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error syncing sftp://alice:s3cr3t@vault.example.test/My Shared Folder/vault.kdbx");
+      Assert.DoesNotContain("Shared Folder", spacedDir, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("vault.kdbx", spacedDir, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Error syncing [remote location]", spacedDir);
+
+      string spacedQuery = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Failed: https://user:pw@cloud.example/dav/My Folder/secret.kdbx?token=abc");
+      Assert.DoesNotContain("Folder", spacedQuery, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("token=abc", spacedQuery, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Failed: [remote location]", spacedQuery);
+
+      string localSpaced = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Open failed file:///data/user/0/io.github.wmdanor.keepasswm/My Vault/db.kdbx");
+      Assert.DoesNotContain("My Vault", localSpaced, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("db.kdbx", localSpaced, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Open failed [remote location]", localSpaced);
+
+      // Brackets and semicolons in URL paths
+      string brackets = SyncStatusEvaluator.SanitizeStatusMessage("Missing sftp://u@nas/Pass[1].kdbx");
+      Assert.DoesNotContain("[1]", brackets, StringComparison.Ordinal);
+      Assert.DoesNotContain("Pass", brackets, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Missing [remote location]", brackets);
+
+      string semicolon = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error sftp://alice:pw@host.example/db.kdbx;token=secret");
+      Assert.DoesNotContain("token=secret", semicolon, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Error [remote location]", semicolon);
+
+      // Password containing both '@' and space
+      string atAndSpace = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Rejected sftp://alice:p@ss word@host.example/db.kdbx");
+      Assert.DoesNotContain("word", atAndSpace, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("host.example", atAndSpace, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Rejected [remote location]", atAndSpace);
+
+      // Bare credentials containing spaces and IPv6
+      string bareSpaced = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed for alice:my pass@vault.example.test:22");
+      Assert.DoesNotContain("my pass", bareSpaced, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("vault.example.test", bareSpaced, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Auth failed for [remote location]", bareSpaced);
+
+      string bareIpv6 = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed for alice:p@ss word@[2001:db8::1]:22");
+      Assert.DoesNotContain("2001:db8", bareIpv6, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("word", bareIpv6, StringComparison.OrdinalIgnoreCase);
+      Assert.Equal("Auth failed for [remote location]", bareIpv6);
+
+      // English contractions around an unquoted URL are preserved cleanly
+      string contractions = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Can't reach sftp://host.example/db.kdbx; it's offline");
+      Assert.Equal("Can't reach [remote location]; it's offline", contractions);
+
+      // Colon-heavy benign string without '@' completes cleanly without false timeout/redaction
+      string colonHeavy = string.Join(":", new string[40]);
+      string colonSanitized = SyncStatusEvaluator.SanitizeStatusMessage("Codes " + colonHeavy + " ok");
+      Assert.StartsWith("Codes ", colonSanitized, StringComparison.Ordinal);
+      Assert.DoesNotContain("[remote location]", colonSanitized, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ClassifyError_WalksAggregateExceptionInnerExceptions()
     {
       var agg = new AggregateException(

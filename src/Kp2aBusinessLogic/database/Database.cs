@@ -805,8 +805,9 @@ namespace keepass2android
       PwUuid? recycleBinUuid = pwDb.RecycleBinEnabled && pwDb.RecycleBinUuid != null && !pwDb.RecycleBinUuid.Equals(PwUuid.Zero)
           ? pwDb.RecycleBinUuid
           : null;
+      bool protectTitle = pwDb.MemoryProtection?.ProtectTitle == true;
 
-      CollectDiffItems(pwDb.RootGroup, isRoot: true, insideRecycleBin: false, recycleBinUuid, items);
+      CollectDiffItems(pwDb.RootGroup, isRoot: true, insideRecycleBin: false, recycleBinUuid, protectTitle, items);
       return new SyncDiffSnapshot(items);
     }
 
@@ -815,6 +816,7 @@ namespace keepass2android
         bool isRoot,
         bool insideRecycleBin,
         PwUuid? recycleBinUuid,
+        bool protectTitle,
         Dictionary<string, SyncDiffItemSnapshot> items)
     {
       if (group == null)
@@ -845,7 +847,7 @@ namespace keepass2android
         string uuidHex = entry.Uuid.ToHexString();
         string parentHex = entry.ParentGroup?.Uuid.ToHexString() ?? group.Uuid.ToHexString();
         KeePassLib.Security.ProtectedString? titleField = entry.Strings.Get(PwDefs.TitleField);
-        string? safeTitle = (titleField != null && !titleField.IsProtected)
+        string? safeTitle = (!protectTitle && titleField != null && !titleField.IsProtected)
             ? titleField.ReadString()
             : null;
         items[uuidHex] = new SyncDiffItemSnapshot(
@@ -860,7 +862,7 @@ namespace keepass2android
 
       foreach (PwGroup child in group.Groups)
       {
-        CollectDiffItems(child, isRoot: false, insideRecycleBin: childrenRecycled, recycleBinUuid, items);
+        CollectDiffItems(child, isRoot: false, insideRecycleBin: childrenRecycled, recycleBinUuid, protectTitle, items);
       }
     }
 

@@ -377,5 +377,40 @@ namespace Kp2aModern.Tests
       });
       Assert.Equal(AutoSyncAction.StartBackgroundSync, unreachableNetworkReturn.Action);
     }
+
+    [Fact]
+    public void NetworkTransitionTracker_IgnoresSteadyStateCapabilityNoiseAndFiresOnlyOnRealTransitions()
+    {
+      // Already online on network handle 100 when callback is registered.
+      var tracker = new NetworkTransitionTracker(initiallyUsable: true, initialHandle: 100);
+
+      // Initial Android callback & repeated RSSI/bandwidth capability updates on handle 100 must NOT trigger retries.
+      Assert.False(tracker.OnNetworkState(100, hasUsableInternet: true));
+      Assert.False(tracker.OnNetworkState(100, hasUsableInternet: true));
+      Assert.False(tracker.OnNetworkState(100, hasUsableInternet: true));
+
+      // Switching to a new network handle (e.g. cellular -> Wi-Fi or VPN connected) triggers exactly once.
+      Assert.True(tracker.OnNetworkState(200, hasUsableInternet: true));
+      Assert.False(tracker.OnNetworkState(200, hasUsableInternet: true));
+
+      // Losing the old stale handle 100 while on 200 does not mark 200 as lost.
+      tracker.OnNetworkLost(100);
+      Assert.False(tracker.OnNetworkState(200, hasUsableInternet: true));
+
+      // Losing the active handle 200 and regaining connectivity triggers once.
+      tracker.OnNetworkLost(200);
+      Assert.True(tracker.OnNetworkState(200, hasUsableInternet: true));
+      Assert.False(tracker.OnNetworkState(200, hasUsableInternet: true));
+
+      // Dropping Internet capability on handle 200 then regaining it triggers once.
+      Assert.False(tracker.OnNetworkState(200, hasUsableInternet: false));
+      Assert.True(tracker.OnNetworkState(200, hasUsableInternet: true));
+      Assert.False(tracker.OnNetworkState(200, hasUsableInternet: true));
+
+      // OnNetworkUnavailable resets state so the next usable network triggers once.
+      tracker.OnNetworkUnavailable();
+      Assert.True(tracker.OnNetworkState(300, hasUsableInternet: true));
+      Assert.False(tracker.OnNetworkState(300, hasUsableInternet: true));
+    }
   }
 }

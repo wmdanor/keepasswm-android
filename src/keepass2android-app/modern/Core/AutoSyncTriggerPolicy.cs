@@ -198,4 +198,72 @@ namespace keepass2android.modern.Core
       return new AutoSyncTriggerDecision { Action = AutoSyncAction.None };
     }
   }
+
+  /// <summary>
+  /// Tracks active network transitions (offline -> online, or default network handle switch)
+  /// so routine RSSI/bandwidth capability callbacks on the same already-online network never
+  /// trigger repeated background sync retries against an unreachable server.
+  /// </summary>
+  public sealed class NetworkTransitionTracker
+  {
+    private readonly object _lock = new object();
+    private bool _isUsable;
+    private long? _activeHandle;
+
+    public NetworkTransitionTracker(bool initiallyUsable, long? initialHandle)
+    {
+      _isUsable = initiallyUsable;
+      _activeHandle = initiallyUsable ? initialHandle : null;
+    }
+
+    /// <summary>
+    /// Records an observed network availability or capability update. Returns <c>true</c> only
+    /// when connectivity actually transitioned from unavailable to usable or switched to a
+    /// different active network handle (e.g. cellular -> Wi-Fi or VPN connected).
+    /// </summary>
+    public bool OnNetworkState(long networkHandle, bool hasUsableInternet)
+    {
+      lock (_lock)
+      {
+        if (!hasUsableInternet)
+        {
+          if (_activeHandle == networkHandle)
+          {
+            _isUsable = false;
+          }
+          return false;
+        }
+
+        bool transitioned = !_isUsable || _activeHandle != networkHandle;
+        _isUsable = true;
+        _activeHandle = networkHandle;
+        return transitioned;
+      }
+    }
+
+    /// <summary>
+    /// Records that a specific network handle was lost. Ignores losses for stale handles when a
+    /// newer active handle is already tracked.
+    /// </summary>
+    public void OnNetworkLost(long networkHandle)
+    {
+      lock (_lock)
+      {
+        if (!_activeHandle.HasValue || _activeHandle.Value == networkHandle)
+        {
+          _isUsable = false;
+          _activeHandle = null;
+        }
+      }
+    }
+
+    public void OnNetworkUnavailable()
+    {
+      lock (_lock)
+      {
+        _isUsable = false;
+        _activeHandle = null;
+      }
+    }
+  }
 }

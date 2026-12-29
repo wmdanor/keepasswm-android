@@ -22,7 +22,6 @@ using System.IO;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace keepass2android.modern.Core
 {
@@ -85,27 +84,6 @@ namespace keepass2android.modern.Core
   {
     public const int MaxStatusMessageRunes = 300;
     private const string RedactedPlaceholder = "[remote location]";
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
-
-    // Matches quoted URLs ("scheme://..." or 'scheme://...') including spaces inside paths/credentials.
-    private static readonly Regex QuotedUrlRegex = new Regex(
-        "\"[A-Za-z][A-Za-z0-9+.-]*://[^\"\\r\\n]*\"|'[A-Za-z][A-Za-z0-9+.-]*://[^'\\r\\n]*'",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        RegexTimeout);
-
-    // Matches any scheme:// URL (including prefixed schemes such as url.sftp:// or err-https://),
-    // optional space-containing userinfo before '@' (RFC 3986 userinfo never contains '/'),
-    // and optional space-containing vault filenames ending in a KeePass extension.
-    private static readonly Regex UnquotedUrlRegex = new Regex(
-        "[A-Za-z][A-Za-z0-9+.-]*://(?:[^/\\r\\n\"'<>()\\[\\]{},;@]{1,128}@)?[^\\s\"'<>()\\[\\]{},;]*(?:(?: [^\\s\"'<>()\\[\\]{},;:/]+){1,6}\\.(?:kdbx|kdb|keyx|key)(?![A-Za-z0-9]))?",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        RegexTimeout);
-
-    // Defense-in-depth: redacts bare user:password@host[:port][/path] fragments without a scheme.
-    private static readonly Regex BareCredentialRegex = new Regex(
-        "[^\\s\"'<>()\\[\\]{},;@:]+:[^\\s\"'<>()\\[\\]{},;@]+@[^\\s\"'<>()\\[\\]{},;]+",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        RegexTimeout);
 
     public static SyncStatusEvaluation Evaluate(SyncStatusInput input)
     {
@@ -225,8 +203,9 @@ namespace keepass2android.modern.Core
 
     /// <summary>
     /// Strips control/bidi characters, redacts raw storage URLs and embedded credentials
-    /// (including space-containing credentials/paths and prefixed schemes), and caps message
-    /// length so sync status dialogs stay strictly plain text and never expose remote secrets.
+    /// (including bracketed IPv6 hosts, space-containing credentials/paths, query strings,
+    /// and prefixed schemes) in linear time, and caps message length so sync status dialogs
+    /// stay strictly plain text and never expose remote secrets.
     /// </summary>
     public static string SanitizeStatusMessage(string? message)
     {
@@ -262,34 +241,364 @@ namespace keepass2android.modern.Core
       if (string.IsNullOrEmpty(cleaned))
         return string.Empty;
 
-      string redacted;
-      try
-      {
-        redacted = QuotedUrlRegex.Replace(cleaned, match =>
-        {
-          char quote = match.Value[0];
-          return $"{quote}{RedactedPlaceholder}{quote}";
-        });
-        redacted = UnquotedUrlRegex.Replace(redacted, RedactPreservingTrailingPunctuation);
-        redacted = BareCredentialRegex.Replace(redacted, RedactPreservingTrailingPunctuation);
-      }
-      catch (RegexMatchTimeoutException)
-      {
-        // Fail closed if an adversarial exception string triggers regex timeout.
-        return RedactedPlaceholder;
-      }
+      string redacted = RedactQuotedUrls(cleaned);
+      redacted = RedactUnquotedUrls(redacted);
+      redacted = RedactBareCredentials(redacted);
 
       return TruncateRunes(redacted, MaxStatusMessageRunes);
     }
 
-    private static string RedactPreservingTrailingPunctuation(Match match)
+    private static string RedactQuotedUrls(string text)
     {
-      string value = match.Value;
-      int end = value.Length;
-      while (end > 0 && (value[end - 1] == '.' || value[end - 1] == ':'))
-        end--;
-      string trailing = end < value.Length ? value.Substring(end) : string.Empty;
-      return RedactedPlaceholder + trailing;
+      if (text.IndexOf("://", StringComparison.Ordinal) < 0)
+        return text;
+
+      var sb = new StringBuilder(text.Length);
+      int pos = 0;
+      while (pos < text.Length)
+      {
+        char c = text[pos];
+        if (c == '"' || c == '\'')
+        {
+          int close = text.IndexOf(c, pos + 1);
+          if (close > pos + 4 && StartsWithUrlScheme(text, pos + 1, close))
+          {
+            sb.Append(c);
+            sb.Append(RedactedPlaceholder);
+            sb.Append(c);
+            pos = close + 1;
+            continue;
+          }
+        }
+        sb.Append(c);
+        pos++;
+      }
+      return sb.ToString();
+    }
+
+    private static string RedactUnquotedUrls(string text)
+    {
+      if (text.IndexOf("://", StringComparison.Ordinal) < 0)
+        return text;
+
+      var sb = new StringBuilder(text.Length);
+      int pos = 0;
+      while (pos < text.Length)
+      {
+        int sep = text.IndexOf("://", pos, StringComparison.Ordinal);
+        if (sep < 0)
+        {
+          sb.Append(text, pos, text.Length - pos);
+          break;
+        }
+
+        int schemeStart = FindSchemeStart(text, pos, sep);
+        if (schemeStart >= sep)
+        {
+          sb.Append(text, pos, sep + 3 - pos);
+          pos = sep + 3;
+          continue;
+        }
+
+        int afterSep = sep + 3;
+        int clauseLimit = FindUrlClauseLimit(text, afterSep);
+        int urlEnd = FindUrlEndWithinClause(text, afterSep, clauseLimit);
+
+        sb.Append(text, pos, schemeStart - pos);
+        sb.Append(RedactedPlaceholder);
+        pos = urlEnd;
+      }
+      return sb.ToString();
+    }
+
+    private static string RedactBareCredentials(string text)
+    {
+      if (text.IndexOf('@') < 0)
+        return text;
+
+      var sb = new StringBuilder(text.Length);
+      int emitted = 0;
+      int searchPos = 0;
+
+      while (searchPos < text.Length)
+      {
+        int atIdx = text.IndexOf('@', searchPos);
+        if (atIdx < 0)
+          break;
+
+        if (!TryMatchHostAfterAt(text, atIdx + 1, out int hostEnd))
+        {
+          searchPos = atIdx + 1;
+          continue;
+        }
+
+        int clauseStart = FindCredentialClauseStart(text, emitted, atIdx);
+        int credStart = FindCredentialStart(text, clauseStart, atIdx);
+        if (credStart >= atIdx)
+        {
+          searchPos = atIdx + 1;
+          continue;
+        }
+
+        int clauseLimit = FindUrlClauseLimit(text, hostEnd);
+        int credEnd = FindUrlEndWithinClause(text, hostEnd, clauseLimit, initialEnd: hostEnd);
+
+        sb.Append(text, emitted, credStart - emitted);
+        sb.Append(RedactedPlaceholder);
+        emitted = credEnd;
+        searchPos = credEnd;
+      }
+
+      if (emitted < text.Length)
+        sb.Append(text, emitted, text.Length - emitted);
+
+      return sb.ToString();
+    }
+
+    private static bool StartsWithUrlScheme(string text, int start, int end)
+    {
+      int idx = start;
+      while (idx < end && text[idx] == ' ')
+        idx++;
+      int sep = text.IndexOf("://", idx, end - idx, StringComparison.Ordinal);
+      if (sep <= idx)
+        return false;
+      if (!char.IsAsciiLetter(text[idx]))
+        return false;
+      for (int i = idx + 1; i < sep; i++)
+      {
+        if (!IsSchemeChar(text[i]))
+          return false;
+      }
+      return true;
+    }
+
+    private static int FindSchemeStart(string text, int minPos, int sep)
+    {
+      int start = sep;
+      while (start > minPos && IsSchemeChar(text[start - 1]))
+        start--;
+      while (start < sep && !char.IsAsciiLetter(text[start]))
+        start++;
+      return start;
+    }
+
+    private static int FindUrlClauseLimit(string text, int start)
+    {
+      int limit = text.Length;
+
+      // Stop before a subsequent URL in the same message (including optional key= / ( prefix).
+      int nextSep = text.IndexOf("://", start, StringComparison.Ordinal);
+      if (nextSep > start)
+      {
+        int nextLimit = FindSchemeStart(text, start, nextSep);
+        while (nextLimit > start && text[nextLimit - 1] != ' ')
+          nextLimit--;
+        limit = Math.Min(limit, nextLimit);
+      }
+
+      int parenDepth = 0;
+      int braceDepth = 0;
+      for (int i = start; i < limit; i++)
+      {
+        char c = text[i];
+        if (c == '"' || c == '\'' || c == '<' || c == '>')
+          return i;
+        if (c == '(')
+        {
+          parenDepth++;
+        }
+        else if (c == ')')
+        {
+          if (parenDepth == 0)
+            return i;
+          parenDepth--;
+        }
+        else if (c == '{')
+        {
+          braceDepth++;
+        }
+        else if (c == '}')
+        {
+          if (braceDepth == 0)
+            return i;
+          braceDepth--;
+        }
+        else if ((c == ':' || c == ';' || c == ',') && i + 1 < limit && text[i + 1] == ' ')
+        {
+          return i;
+        }
+      }
+
+      return limit;
+    }
+
+    private static int FindUrlEndWithinClause(string text, int start, int clauseLimit, int? initialEnd = null)
+    {
+      int firstSpace = text.IndexOf(' ', start, clauseLimit - start);
+      int urlEnd = initialEnd ?? (firstSpace >= 0 ? firstSpace : clauseLimit);
+      if (urlEnd < clauseLimit && text[urlEnd] != ' ')
+      {
+        int nextSpace = text.IndexOf(' ', urlEnd, clauseLimit - urlEnd);
+        urlEnd = nextSpace >= 0 ? nextSpace : clauseLimit;
+      }
+
+      if (urlEnd < clauseLimit)
+      {
+        // Space-containing userinfo (including passwords containing '@' and spaces):
+        // extend through the last '@' in the clause and the host/path token immediately after it.
+        int lastAt = text.LastIndexOf('@', clauseLimit - 1, clauseLimit - urlEnd);
+        if (lastAt >= urlEnd)
+        {
+          int afterHostSpace = text.IndexOf(' ', lastAt + 1, clauseLimit - (lastAt + 1));
+          urlEnd = afterHostSpace >= 0 ? afterHostSpace : clauseLimit;
+        }
+
+        // Space-containing directory or vault file path (e.g. "/My Shared Folder/vault.kdbx?token=abc"):
+        // extend through the last token in the clause containing '/' or a KeePass file extension.
+        int scan = urlEnd;
+        int extendedEnd = urlEnd;
+        while (scan < clauseLimit)
+        {
+          while (scan < clauseLimit && text[scan] == ' ')
+            scan++;
+          if (scan >= clauseLimit)
+            break;
+
+          int tokenEnd = text.IndexOf(' ', scan, clauseLimit - scan);
+          if (tokenEnd < 0)
+            tokenEnd = clauseLimit;
+
+          ReadOnlySpan<char> token = text.AsSpan(scan, tokenEnd - scan);
+          if (token.IndexOf('/') >= 0 || ContainsVaultExtension(token))
+          {
+            extendedEnd = tokenEnd;
+          }
+
+          scan = tokenEnd;
+        }
+        urlEnd = extendedEnd;
+      }
+
+      while (urlEnd > start && IsTrailingSentencePunctuation(text[urlEnd - 1]))
+        urlEnd--;
+
+      return urlEnd;
+    }
+
+    private static bool TryMatchHostAfterAt(string text, int start, out int hostEnd)
+    {
+      hostEnd = start;
+      if (start >= text.Length)
+        return false;
+
+      if (text[start] == '[')
+      {
+        int closeBracket = text.IndexOf(']', start + 1);
+        if (closeBracket <= start + 1)
+          return false;
+
+        string ipv6 = text.Substring(start + 1, closeBracket - start - 1);
+        if (Uri.CheckHostName(ipv6) != UriHostNameType.IPv6)
+          return false;
+
+        hostEnd = closeBracket + 1;
+        if (hostEnd < text.Length && text[hostEnd] == ':')
+          hostEnd = ConsumePort(text, hostEnd);
+        return true;
+      }
+
+      int idx = start;
+      while (idx < text.Length && IsHostChar(text[idx]))
+        idx++;
+      if (idx == start)
+        return false;
+
+      string host = text.Substring(start, idx - start).TrimEnd('.');
+      if (host.Length == 0 || Uri.CheckHostName(host) == UriHostNameType.Unknown)
+        return false;
+
+      bool hasPort = idx < text.Length && text[idx] == ':' && ConsumePort(text, idx) > idx + 1;
+      bool hasDot = host.IndexOf('.') >= 0;
+      if (!hasDot && !hasPort)
+        return false;
+
+      hostEnd = hasPort ? ConsumePort(text, idx) : idx;
+      return true;
+    }
+
+    private static int ConsumePort(string text, int colonIdx)
+    {
+      int idx = colonIdx + 1;
+      while (idx < text.Length && char.IsAsciiDigit(text[idx]))
+        idx++;
+      return idx > colonIdx + 1 ? idx : colonIdx;
+    }
+
+    private static int FindCredentialClauseStart(string text, int minPos, int atIdx)
+    {
+      int start = minPos;
+      for (int i = atIdx - 1; i >= minPos; i--)
+      {
+        char c = text[i];
+        if (c == '"' || c == '\'' || c == '(' || c == '<' || c == '{')
+          return i + 1;
+        if ((c == ':' || c == ';' || c == ',') && i + 1 < atIdx && text[i + 1] == ' ')
+          return i + 2;
+      }
+      return start;
+    }
+
+    private static int FindCredentialStart(string text, int clauseStart, int atIdx)
+    {
+      // Look for user:pass (allowing spaces and '@' inside the password) within the clause.
+      int firstColon = -1;
+      for (int i = clauseStart; i < atIdx; i++)
+      {
+        if (text[i] == ':' && i > clauseStart && text[i - 1] != ' ' && (i + 1 >= atIdx || text[i + 1] != ' '))
+        {
+          firstColon = i;
+          break;
+        }
+      }
+
+      int anchor = firstColon >= 0 ? firstColon : atIdx;
+      int start = anchor;
+      while (start > clauseStart && text[start - 1] != ' ' && text[start - 1] != '=')
+        start--;
+      return start;
+    }
+
+    private static bool ContainsVaultExtension(ReadOnlySpan<char> token)
+    {
+      return HasExtensionToken(token, ".kdbx")
+          || HasExtensionToken(token, ".kdb")
+          || HasExtensionToken(token, ".keyx")
+          || HasExtensionToken(token, ".key");
+    }
+
+    private static bool HasExtensionToken(ReadOnlySpan<char> token, string ext)
+    {
+      int idx = token.IndexOf(ext.AsSpan(), StringComparison.OrdinalIgnoreCase);
+      if (idx < 0)
+        return false;
+      int after = idx + ext.Length;
+      return after >= token.Length || !char.IsAsciiLetterOrDigit(token[after]);
+    }
+
+    private static bool IsSchemeChar(char c)
+    {
+      return char.IsAsciiLetterOrDigit(c) || c == '+' || c == '-' || c == '.';
+    }
+
+    private static bool IsHostChar(char c)
+    {
+      return char.IsAsciiLetterOrDigit(c) || c == '-' || c == '.';
+    }
+
+    private static bool IsTrailingSentencePunctuation(char c)
+    {
+      return c == '.' || c == ':' || c == ',' || c == ';';
     }
 
     private static string TruncateRunes(string text, int maxRunes)

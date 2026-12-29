@@ -118,5 +118,32 @@ namespace Kp2aModern.Tests
         Assert.Equal(64, storedKey.Length);
       }
     }
+
+    [Fact]
+    public void SecondaryReportMethods_EnforceStartScrubTokenAndExposeRecordedErrorKind()
+    {
+      var store = new SyncStatusTrackerStore();
+      string dbUrl = "sftp://host/vault.kdbx";
+
+      long tokenBeforeLock = store.ReportSyncStarted(dbUrl, 1_000);
+      store.ScrubSensitiveState();
+
+      // Even after re-unlock (isWriteAllowed == true), stale startScrubToken is rejected on all secondary writers.
+      store.ReportError(dbUrl, () => true, "Permission denied (publickey)", null, DateTime.Now, startScrubToken: tokenBeforeLock);
+      store.ReportSynced(dbUrl, () => true, "Synced", "hash1", DateTime.Now, 2_000, startScrubToken: tokenBeforeLock);
+      store.ReportOutOfSync(dbUrl, () => true, "Out of sync", "hash2", observedServerChanged: true, DateTime.Now, startScrubToken: tokenBeforeLock);
+      store.ReportPending(dbUrl, () => true, "Pending", DateTime.Now, startScrubToken: tokenBeforeLock);
+
+      Assert.Equal(SyncErrorKind.None, store.GetRecordedErrorKind(dbUrl));
+      SyncTrackerRecordSnapshot? snap = store.GetRecordSnapshot(dbUrl);
+      Assert.NotNull(snap);
+      Assert.Null(snap!.LastMessage);
+      Assert.Null(snap.ObservedServerHash);
+      Assert.False(snap.ObservedServerChanged);
+
+      // Fresh error without stale token is recorded and readable via GetRecordedErrorKind.
+      store.ReportError(dbUrl, () => true, "Permission denied (publickey)", null, DateTime.Now);
+      Assert.Equal(SyncErrorKind.SignInRefused, store.GetRecordedErrorKind(dbUrl));
+    }
   }
 }

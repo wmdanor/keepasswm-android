@@ -191,6 +191,13 @@ namespace keepass2android
           continue;
         }
 
+        var lastError = keepass2android.modern.ModernSyncStatusTracker.GetRecordedErrorKind(db);
+        if (lastError == keepass2android.modern.Core.SyncErrorKind.SignInRefused
+            || lastError == keepass2android.modern.Core.SyncErrorKind.ServerFileMissing)
+        {
+          continue;
+        }
+
         bool hasPendingLocal = db.SynchronizationPending;
         if (!hasPendingLocal && db.Ioc != null)
         {

@@ -159,12 +159,17 @@ namespace keepass2android.modern
         NotifyChanged();
     }
 
-    public static void ReportPending(Database? db, string? message)
+    public static SyncErrorKind GetRecordedErrorKind(Database? db)
+    {
+      return Store.GetRecordedErrorKind(GetKey(db?.Ioc));
+    }
+
+    public static void ReportPending(Database? db, string? message, long? startScrubToken = null)
     {
       if (db == null)
         return;
 
-      if (Store.ReportPending(GetKey(db.Ioc), () => IsDatabaseOpenAndUnlocked(db.Ioc), message, DateTime.Now))
+      if (Store.ReportPending(GetKey(db.Ioc), () => IsDatabaseOpenAndUnlocked(db.Ioc), message, DateTime.Now, startScrubToken))
         NotifyChanged();
     }
 
@@ -172,9 +177,10 @@ namespace keepass2android.modern
         IOConnectionInfo? ioc,
         string? message,
         Exception? exception = null,
-        bool allowDuringLoad = false)
+        bool allowDuringLoad = false,
+        long? startScrubToken = null)
     {
-      if (Store.ReportError(GetKey(ioc), () => CanRecordStatus(ioc, allowDuringLoad), message, exception, DateTime.Now))
+      if (Store.ReportError(GetKey(ioc), () => CanRecordStatus(ioc, allowDuringLoad), message, exception, DateTime.Now, startScrubToken))
         NotifyChanged();
     }
 
@@ -182,7 +188,8 @@ namespace keepass2android.modern
         IOConnectionInfo? ioc,
         string? message,
         string? syncedBaseHash = null,
-        bool allowDuringLoad = false)
+        bool allowDuringLoad = false,
+        long? startScrubToken = null)
     {
       if (Store.ReportSynced(
           GetKey(ioc),
@@ -190,7 +197,8 @@ namespace keepass2android.modern
           message,
           syncedBaseHash,
           DateTime.Now,
-          SystemClock.ElapsedRealtime()))
+          SystemClock.ElapsedRealtime(),
+          startScrubToken))
       {
         NotifyChanged();
       }
@@ -201,7 +209,8 @@ namespace keepass2android.modern
         string? message,
         string? observedServerHash = null,
         bool observedServerChanged = false,
-        bool allowDuringLoad = false)
+        bool allowDuringLoad = false,
+        long? startScrubToken = null)
     {
       if (Store.ReportOutOfSync(
           GetKey(ioc),
@@ -209,7 +218,8 @@ namespace keepass2android.modern
           message,
           observedServerHash,
           observedServerChanged,
-          DateTime.Now))
+          DateTime.Now,
+          startScrubToken))
       {
         NotifyChanged();
       }

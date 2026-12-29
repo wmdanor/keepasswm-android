@@ -244,7 +244,11 @@ namespace keepass2android.database.edit
                 error = _app.GetResourceString(UiStringKey.CannotMoveGroupHere);
                 return false;
               }
-              plannedParents[group] = targetGroup;
+              if (!plannedParents.TryAdd(group, targetGroup))
+              {
+                error = _app.GetResourceString(UiStringKey.CannotMoveGroupHere);
+                return false;
+              }
             }
           }
         }
