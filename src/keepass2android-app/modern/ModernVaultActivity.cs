@@ -1154,7 +1154,10 @@ namespace keepass2android.modern
       if (_isActivityResumed && !App.Kp2a.QuickLocked)
       {
         RegisterNetworkCallback();
-        TryTriggerAutoSync(AutoSyncTriggerReason.Resume);
+        if (!ModernSyncStatusTracker.ConsumeSuppressNextResumeAutoSync(App.Kp2a.CurrentDb?.Ioc))
+        {
+          TryTriggerAutoSync(AutoSyncTriggerReason.Resume);
+        }
         if (App.Kp2a.OpenDatabases.Skip(1).Any()
             && !App.Kp2a.OfflineMode
             && _activeVaultActionDialog?.IsShowing != true
@@ -1482,6 +1485,23 @@ namespace keepass2android.modern
     }
 
 #if !NoNet
+    private bool HasNetworkInternetCapability(Android.Net.Network network)
+    {
+      if (ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) != Permission.Granted)
+        return false;
+
+      try
+      {
+        var cm = GetSystemService(ConnectivityService) as Android.Net.ConnectivityManager;
+        Android.Net.NetworkCapabilities? caps = cm?.GetNetworkCapabilities(network);
+        return caps != null && caps.HasCapability(Android.Net.NetCapability.Internet);
+      }
+      catch
+      {
+        return false;
+      }
+    }
+
     private void ScheduleNetworkRestoredSync()
     {
       RunOnUiThread(() =>
@@ -1520,10 +1540,13 @@ namespace keepass2android.modern
         if (_unregistered)
           return;
 
-        if (_transitionTracker.OnNetworkState(GetNetworkId(network), hasUsableInternet: true)
-            && _activityRef.TryGetTarget(out var activity))
+        if (_activityRef.TryGetTarget(out var activity))
         {
-          activity.ScheduleNetworkRestoredSync();
+          bool hasInternet = activity.HasNetworkInternetCapability(network);
+          if (_transitionTracker.OnNetworkState(GetNetworkId(network), hasInternet))
+          {
+            activity.ScheduleNetworkRestoredSync();
+          }
         }
       }
 

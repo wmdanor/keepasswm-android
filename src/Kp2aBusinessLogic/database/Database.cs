@@ -369,7 +369,8 @@ namespace keepass2android
       try
       {
         other = OpenOtherVersion(otherVersion);
-        remoteSnapshot = CaptureSyncDiffSnapshot(other);
+        bool localProtectTitle = KpDatabase?.MemoryProtection?.ProtectTitle == true;
+        remoteSnapshot = CaptureSyncDiffSnapshot(other, forceProtectTitle: localProtectTitle);
         return other.MasterKey != KpDatabase.MasterKey
                || (hasOwnVersion && !DatabaseComparison.ContainsAllChanges(other, KpDatabase));
       }
@@ -563,7 +564,9 @@ namespace keepass2android
           return KeePassLib.KeepasswmCore.ShadowComparisonResult.CreateSkipped();
         }
 
-        remoteSnapshot = CaptureSyncDiffSnapshot(remoteClone);
+        remoteSnapshot = CaptureSyncDiffSnapshot(
+            remoteClone,
+            forceProtectTitle: localClone.MemoryProtection?.ProtectTitle == true);
         return RunReadOnlyShadowCheckOnClones(localClone, remoteClone, ownKeyWinsTie);
       }
       catch (Exception)
@@ -788,7 +791,8 @@ namespace keepass2android
       try
       {
         other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
-        return CaptureSyncDiffSnapshot(other);
+        bool localProtectTitle = KpDatabase?.MemoryProtection?.ProtectTitle == true;
+        return CaptureSyncDiffSnapshot(other, forceProtectTitle: localProtectTitle);
       }
       finally
       {
@@ -796,7 +800,7 @@ namespace keepass2android
       }
     }
 
-    public static SyncDiffSnapshot CaptureSyncDiffSnapshot(PwDatabase? pwDb)
+    public static SyncDiffSnapshot CaptureSyncDiffSnapshot(PwDatabase? pwDb, bool forceProtectTitle = false)
     {
       if (pwDb?.RootGroup == null)
         return SyncDiffSnapshot.Empty;
@@ -805,10 +809,11 @@ namespace keepass2android
       PwUuid? recycleBinUuid = pwDb.RecycleBinEnabled && pwDb.RecycleBinUuid != null && !pwDb.RecycleBinUuid.Equals(PwUuid.Zero)
           ? pwDb.RecycleBinUuid
           : null;
-      bool protectTitle = pwDb.MemoryProtection?.ProtectTitle == true;
+      bool protectTitle = forceProtectTitle || pwDb.MemoryProtection?.ProtectTitle == true;
+      var visited = new HashSet<PwGroup>();
 
-      CollectDiffItems(pwDb.RootGroup, isRoot: true, insideRecycleBin: false, recycleBinUuid, protectTitle, items);
-      return new SyncDiffSnapshot(items);
+      CollectDiffItems(pwDb.RootGroup, isRoot: true, insideRecycleBin: false, recycleBinUuid, protectTitle, visited, items);
+      return new SyncDiffSnapshot(items, protectTitle);
     }
 
     private static void CollectDiffItems(
@@ -817,9 +822,10 @@ namespace keepass2android
         bool insideRecycleBin,
         PwUuid? recycleBinUuid,
         bool protectTitle,
+        HashSet<PwGroup> visited,
         Dictionary<string, SyncDiffItemSnapshot> items)
     {
-      if (group == null)
+      if (group == null || !visited.Add(group))
         return;
 
       bool isRecycleBinGroup = recycleBinUuid != null && group.Uuid.Equals(recycleBinUuid);
@@ -862,7 +868,7 @@ namespace keepass2android
 
       foreach (PwGroup child in group.Groups)
       {
-        CollectDiffItems(child, isRoot: false, insideRecycleBin: childrenRecycled, recycleBinUuid, protectTitle, items);
+        CollectDiffItems(child, isRoot: false, insideRecycleBin: childrenRecycled, recycleBinUuid, protectTitle, visited, items);
       }
     }
 

@@ -116,12 +116,14 @@ namespace keepass2android
     public static readonly SyncDiffSnapshot Empty =
         new SyncDiffSnapshot(new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase));
 
-    public SyncDiffSnapshot(IReadOnlyDictionary<string, SyncDiffItemSnapshot> items)
+    public SyncDiffSnapshot(IReadOnlyDictionary<string, SyncDiffItemSnapshot> items, bool protectTitle = false)
     {
       Items = items ?? new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase);
+      ProtectTitle = protectTitle;
     }
 
     public IReadOnlyDictionary<string, SyncDiffItemSnapshot> Items { get; }
+    public bool ProtectTitle { get; }
   }
 
   /// <summary>
@@ -284,7 +286,10 @@ namespace keepass2android
         SyncChangeDirection direction,
         DateTimeOffset recordedAtUtc)
     {
-      var changes = DiffPair(before ?? SyncDiffSnapshot.Empty, after ?? SyncDiffSnapshot.Empty, direction);
+      SyncDiffSnapshot beforeSnap = before ?? SyncDiffSnapshot.Empty;
+      SyncDiffSnapshot afterSnap = after ?? SyncDiffSnapshot.Empty;
+      bool suppressEntryTitles = beforeSnap.ProtectTitle || afterSnap.ProtectTitle;
+      var changes = DiffPair(beforeSnap, afterSnap, direction, suppressEntryTitles);
       return new SyncChangeSummary(recordedAtUtc, SortItems(changes.Values));
     }
 
@@ -297,11 +302,12 @@ namespace keepass2android
       SyncDiffSnapshot localSnap = beforeLocal ?? SyncDiffSnapshot.Empty;
       SyncDiffSnapshot remoteSnap = beforeRemote ?? SyncDiffSnapshot.Empty;
       SyncDiffSnapshot mergedSnap = afterMerged ?? SyncDiffSnapshot.Empty;
+      bool suppressEntryTitles = localSnap.ProtectTitle || remoteSnap.ProtectTitle || mergedSnap.ProtectTitle;
 
       // Items that changed relative to beforeLocal were received from the server;
       // items that changed relative to beforeRemote were sent from this device.
-      var received = DiffPair(localSnap, mergedSnap, SyncChangeDirection.Received);
-      var sent = DiffPair(remoteSnap, mergedSnap, SyncChangeDirection.Sent);
+      var received = DiffPair(localSnap, mergedSnap, SyncChangeDirection.Received, suppressEntryTitles);
+      var sent = DiffPair(remoteSnap, mergedSnap, SyncChangeDirection.Sent, suppressEntryTitles);
 
       var combined = new Dictionary<string, SyncChangeItem>(StringComparer.OrdinalIgnoreCase);
       foreach (KeyValuePair<string, SyncChangeItem> kvp in received)
@@ -319,8 +325,11 @@ namespace keepass2android
               : (existing.Action == SyncChangeAction.Added && kvp.Value.Action == SyncChangeAction.Added
                   ? SyncChangeAction.Added
                   : SyncChangeAction.Changed);
-          string label = !string.IsNullOrEmpty(existing.SafeLabel) ? existing.SafeLabel : kvp.Value.SafeLabel;
-          combined[kvp.Key] = new SyncChangeItem(kvp.Key, action, SyncChangeDirection.Both, existing.IsGroup || kvp.Value.IsGroup, label);
+          bool isGroup = existing.IsGroup || kvp.Value.IsGroup;
+          string? label = (suppressEntryTitles && !isGroup)
+              ? null
+              : (!string.IsNullOrEmpty(existing.SafeLabel) ? existing.SafeLabel : kvp.Value.SafeLabel);
+          combined[kvp.Key] = new SyncChangeItem(kvp.Key, action, SyncChangeDirection.Both, isGroup, label);
         }
         else
         {
@@ -334,7 +343,8 @@ namespace keepass2android
     private static Dictionary<string, SyncChangeItem> DiffPair(
         SyncDiffSnapshot before,
         SyncDiffSnapshot after,
-        SyncChangeDirection direction)
+        SyncChangeDirection direction,
+        bool suppressEntryTitles)
     {
       var result = new Dictionary<string, SyncChangeItem>(StringComparer.OrdinalIgnoreCase);
 
@@ -342,19 +352,20 @@ namespace keepass2android
       {
         string uuid = kvp.Key;
         SyncDiffItemSnapshot afterItem = kvp.Value;
+        string? safeTitle = (suppressEntryTitles && !afterItem.IsGroup) ? null : afterItem.SafeTitle;
 
         if (!before.Items.TryGetValue(uuid, out SyncDiffItemSnapshot? beforeItem))
         {
           SyncChangeAction action = afterItem.IsRecycled ? SyncChangeAction.Deleted : SyncChangeAction.Added;
-          result[uuid] = new SyncChangeItem(uuid, action, direction, afterItem.IsGroup, afterItem.SafeTitle);
+          result[uuid] = new SyncChangeItem(uuid, action, direction, afterItem.IsGroup, safeTitle);
         }
         else if (!beforeItem.IsRecycled && afterItem.IsRecycled)
         {
-          result[uuid] = new SyncChangeItem(uuid, SyncChangeAction.Deleted, direction, afterItem.IsGroup, afterItem.SafeTitle);
+          result[uuid] = new SyncChangeItem(uuid, SyncChangeAction.Deleted, direction, afterItem.IsGroup, safeTitle);
         }
         else if (beforeItem.IsDifferentFrom(afterItem))
         {
-          result[uuid] = new SyncChangeItem(uuid, SyncChangeAction.Changed, direction, afterItem.IsGroup, afterItem.SafeTitle);
+          result[uuid] = new SyncChangeItem(uuid, SyncChangeAction.Changed, direction, afterItem.IsGroup, safeTitle);
         }
       }
 
@@ -364,7 +375,8 @@ namespace keepass2android
         if (!after.Items.ContainsKey(uuid))
         {
           SyncDiffItemSnapshot beforeItem = kvp.Value;
-          result[uuid] = new SyncChangeItem(uuid, SyncChangeAction.Deleted, direction, beforeItem.IsGroup, beforeItem.SafeTitle);
+          string? safeTitle = (suppressEntryTitles && !beforeItem.IsGroup) ? null : beforeItem.SafeTitle;
+          result[uuid] = new SyncChangeItem(uuid, SyncChangeAction.Deleted, direction, beforeItem.IsGroup, safeTitle);
         }
       }
 

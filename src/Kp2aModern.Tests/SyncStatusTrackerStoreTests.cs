@@ -144,6 +144,76 @@ namespace Kp2aModern.Tests
       // Fresh error without stale token is recorded and readable via GetRecordedErrorKind.
       store.ReportError(dbUrl, () => true, "Permission denied (publickey)", null, DateTime.Now);
       Assert.Equal(SyncErrorKind.SignInRefused, store.GetRecordedErrorKind(dbUrl));
+
+      // ScrubSensitiveState clears ErrorKind so a subsequent session starts fresh.
+      store.ScrubSensitiveState();
+      Assert.Equal(SyncErrorKind.None, store.GetRecordedErrorKind(dbUrl));
+    }
+
+    [Fact]
+    public void StalePreScrubSyncCallback_DoesNotClearNewerPostScrubSyncState()
+    {
+      var store = new SyncStatusTrackerStore();
+      string dbUrl = "sftp://host/vault.kdbx";
+
+      long firstSyncToken = store.ReportSyncStarted(dbUrl, 1_000);
+      store.ScrubSensitiveState();
+
+      // User re-unlocks and starts a fresh sync before the pre-scrub sync callback returns.
+      long secondSyncToken = store.ReportSyncStarted(dbUrl, 2_000);
+      Assert.True(store.IsSyncing(dbUrl));
+
+      bool staleChanged = store.ReportSyncFinished(
+          dbUrl,
+          isWriteAllowed: () => true,
+          startScrubToken: firstSyncToken,
+          success: false,
+          message: "Stale error",
+          exception: null,
+          observedRemoteHash: "staleHash",
+          remoteFileMissing: false,
+          changeSummary: CreateSampleSummary(),
+          nowLocal: DateTime.Now,
+          nowElapsedMs: 2_500);
+
+      Assert.False(staleChanged);
+      Assert.True(store.IsSyncing(dbUrl));
+      Assert.Equal(SyncErrorKind.None, store.GetRecordedErrorKind(dbUrl));
+
+      // The newer post-scrub sync completes normally.
+      bool freshChanged = store.ReportSyncFinished(
+          dbUrl,
+          isWriteAllowed: () => true,
+          startScrubToken: secondSyncToken,
+          success: true,
+          message: "Fresh sync complete",
+          exception: null,
+          observedRemoteHash: "freshHash",
+          remoteFileMissing: false,
+          changeSummary: null,
+          nowLocal: DateTime.Now,
+          nowElapsedMs: 3_000);
+
+      Assert.True(freshChanged);
+      Assert.False(store.IsSyncing(dbUrl));
+      Assert.Equal("freshHash", store.GetRecordSnapshot(dbUrl)?.ObservedServerHash);
+    }
+
+    [Fact]
+    public void SuppressNextResumeAutoSync_IsOneShotAndClearedOnScrub()
+    {
+      var store = new SyncStatusTrackerStore();
+      string dbUrl = "sftp://host/vault.kdbx";
+
+      Assert.False(store.ConsumeSuppressNextResumeAutoSync(dbUrl));
+
+      store.SuppressNextResumeAutoSync(dbUrl);
+      Assert.True(store.ConsumeSuppressNextResumeAutoSync(dbUrl));
+      Assert.False(store.ConsumeSuppressNextResumeAutoSync(dbUrl));
+
+      store.SuppressNextResumeAutoSync(dbUrl);
+      store.ScrubSensitiveState(dbUrl);
+      Assert.False(store.ConsumeSuppressNextResumeAutoSync(dbUrl));
     }
   }
 }

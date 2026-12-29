@@ -97,6 +97,16 @@ namespace keepass2android.modern
       Store.ScrubSensitiveState(GetKey(ioc));
     }
 
+    public static void SuppressNextResumeAutoSync(IOConnectionInfo? ioc)
+    {
+      Store.SuppressNextResumeAutoSync(GetKey(ioc));
+    }
+
+    public static bool ConsumeSuppressNextResumeAutoSync(IOConnectionInfo? ioc)
+    {
+      return Store.ConsumeSuppressNextResumeAutoSync(GetKey(ioc));
+    }
+
     public static long? GetLastSyncAttemptElapsedMs(Database? db)
     {
       return Store.GetLastSyncAttemptElapsedMs(GetKey(db?.Ioc));

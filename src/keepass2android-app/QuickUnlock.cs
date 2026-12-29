@@ -465,9 +465,11 @@ namespace keepass2android
         else if (!saveStatus.IsSaving && !currentDb.SynchronizationRunning && !App.Kp2a.OfflineMode)
         {
           var prefs = PreferenceManager.GetDefaultSharedPreferences(this);
-          bool syncAfterQuickUnlock = SyncPreferencesPolicy.ReadSyncAfterQuickUnlock(
-              prefs.GetBoolean,
-              GetString(Resource.String.SyncAfterQuickUnlock_key));
+          bool syncAfterQuickUnlock = prefs != null
+              ? SyncPreferencesPolicy.ReadSyncAfterQuickUnlock(
+                  prefs.GetBoolean,
+                  GetString(Resource.String.SyncAfterQuickUnlock_key))
+              : SyncPreferencesPolicy.DefaultSyncAfterQuickUnlock;
 
           bool hasPendingLocal = currentDb.SynchronizationPending;
           if (!hasPendingLocal && currentDb.Ioc != null)
@@ -488,6 +490,10 @@ namespace keepass2android
           if (syncAfterQuickUnlock || hasPendingLocal)
           {
             new SyncUtil(this).StartSynchronizeDatabase(currentDb, false);
+          }
+          else
+          {
+            keepass2android.modern.ModernSyncStatusTracker.SuppressNextResumeAutoSync(currentDb.Ioc);
           }
         }
       }

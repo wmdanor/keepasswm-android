@@ -248,6 +248,10 @@ namespace keepass2android.modern.Core
       return TruncateRunes(redacted, MaxStatusMessageRunes);
     }
 
+    private const int MaxSchemeLength = 32;
+    private const int MaxIpv6LiteralLength = 64;
+    private const int MaxDnsHostLength = 255;
+
     private static string RedactQuotedUrls(string text)
     {
       if (text.IndexOf("://", StringComparison.Ordinal) < 0)
@@ -258,10 +262,11 @@ namespace keepass2android.modern.Core
       while (pos < text.Length)
       {
         char c = text[pos];
-        if (c == '"' || c == '\'')
+        if ((c == '"' || c == '\'')
+            && TryFindLeadingUrlScheme(text, pos + 1, text.Length, out int schemeSep))
         {
-          int close = text.IndexOf(c, pos + 1);
-          if (close > pos + 4 && StartsWithUrlScheme(text, pos + 1, close))
+          int close = FindQuotedUrlClose(text, schemeSep + 3, c);
+          if (close > pos + 4)
           {
             sb.Append(c);
             sb.Append(RedactedPlaceholder);
@@ -274,6 +279,72 @@ namespace keepass2android.modern.Core
         pos++;
       }
       return sb.ToString();
+    }
+
+    private static int FindQuotedUrlClose(string text, int scanStart, char quoteChar)
+    {
+      int scanLimit = text.Length;
+      int nextSep = text.IndexOf("://", scanStart, StringComparison.Ordinal);
+      if (nextSep > scanStart)
+      {
+        int nextLimit = FindSchemeStart(text, scanStart, nextSep);
+        while (nextLimit > scanStart && text[nextLimit - 1] != ' ' && text[nextLimit - 1] != '"' && text[nextLimit - 1] != '\'')
+          nextLimit--;
+        if (nextLimit > scanStart && (text[nextLimit - 1] == '"' || text[nextLimit - 1] == '\''))
+          nextLimit--;
+        scanLimit = Math.Min(scanLimit, nextLimit);
+      }
+
+      if (scanStart >= scanLimit)
+        return -1;
+
+      if (quoteChar == '"')
+        return text.IndexOf('"', scanStart, scanLimit - scanStart);
+
+      // Single quotes (apostrophes) are legal unencoded RFC 3986 sub-delims in userinfo,
+      // paths, and query values (e.g. Bob's Vault, ?token=a'b, passwords containing 'word').
+      // Only treat a single quote at a quote-closing boundary as a candidate terminator, and
+      // extend across inner quoted tokens when URL structure (@, /, ?, &, =, or vault extension)
+      // continues before the next clause delimiter.
+      int bestClose = -1;
+      bool sawUrlMarkerSinceBestClose = false;
+      for (int i = scanStart; i < scanLimit; i++)
+      {
+        char ch = text[i];
+        if (ch == '\'')
+        {
+          bool isCloseBoundary = i + 1 >= scanLimit || IsQuoteCloseBoundary(text[i + 1]);
+          if (isCloseBoundary)
+          {
+            if (bestClose < 0 || sawUrlMarkerSinceBestClose)
+            {
+              bestClose = i;
+              sawUrlMarkerSinceBestClose = false;
+            }
+            if (i + 2 < scanLimit
+                && (text[i + 1] == ':' || text[i + 1] == ';' || text[i + 1] == ',')
+                && text[i + 2] == ' ')
+            {
+              break;
+            }
+          }
+          continue;
+        }
+
+        if (bestClose >= 0)
+        {
+          if ((ch == ':' || ch == ';' || ch == ',') && i + 1 < scanLimit && text[i + 1] == ' ')
+            break;
+
+          if (ch == '@' || ch == '/' || ch == '?' || ch == '&' || ch == '='
+              || (ch == '.' && MatchesVaultExtensionAt(text, i, scanLimit)))
+          {
+            sawUrlMarkerSinceBestClose = true;
+          }
+        }
+      }
+
+      return bestClose;
     }
 
     private static string RedactUnquotedUrls(string text)
@@ -318,6 +389,7 @@ namespace keepass2android.modern.Core
 
       var sb = new StringBuilder(text.Length);
       int emitted = 0;
+      int minClauseStart = 0;
       int searchPos = 0;
 
       while (searchPos < text.Length)
@@ -326,16 +398,20 @@ namespace keepass2android.modern.Core
         if (atIdx < 0)
           break;
 
-        if (!TryMatchHostAfterAt(text, atIdx + 1, out int hostEnd))
+        if (!TryMatchHostAfterAt(text, atIdx + 1, out int hostEnd, out bool requiresPasswordColon))
         {
           searchPos = atIdx + 1;
           continue;
         }
 
-        int clauseStart = FindCredentialClauseStart(text, emitted, atIdx);
-        int credStart = FindCredentialStart(text, clauseStart, atIdx);
-        if (credStart >= atIdx)
+        int floor = Math.Max(emitted, minClauseStart);
+        int clauseStart = FindCredentialClauseStart(text, floor, atIdx);
+        int credStart = FindCredentialStart(text, clauseStart, atIdx, out bool hasPasswordColon);
+        if (credStart >= atIdx || (requiresPasswordColon && !hasPasswordColon))
         {
+          // No credential or user:pass colon existed in [floor..atIdx], so advancing minClauseStart
+          // past atIdx preserves linear-time scanning without missing any later user:pass prefix.
+          minClauseStart = atIdx + 1;
           searchPos = atIdx + 1;
           continue;
         }
@@ -346,6 +422,7 @@ namespace keepass2android.modern.Core
         sb.Append(text, emitted, credStart - emitted);
         sb.Append(RedactedPlaceholder);
         emitted = credEnd;
+        minClauseStart = credEnd;
         searchPos = credEnd;
       }
 
@@ -355,28 +432,33 @@ namespace keepass2android.modern.Core
       return sb.ToString();
     }
 
-    private static bool StartsWithUrlScheme(string text, int start, int end)
+    private static bool TryFindLeadingUrlScheme(string text, int start, int end, out int sepIndex)
     {
+      sepIndex = -1;
       int idx = start;
       while (idx < end && text[idx] == ' ')
         idx++;
-      int sep = text.IndexOf("://", idx, end - idx, StringComparison.Ordinal);
-      if (sep <= idx)
+      if (idx >= end || !char.IsAsciiLetter(text[idx]))
         return false;
-      if (!char.IsAsciiLetter(text[idx]))
-        return false;
-      for (int i = idx + 1; i < sep; i++)
+
+      int maxEnd = Math.Min(end, idx + MaxSchemeLength);
+      int i = idx + 1;
+      while (i < maxEnd && IsSchemeChar(text[i]))
+        i++;
+
+      if (i + 2 < end && text[i] == ':' && text[i + 1] == '/' && text[i + 2] == '/')
       {
-        if (!IsSchemeChar(text[i]))
-          return false;
+        sepIndex = i;
+        return true;
       }
-      return true;
+      return false;
     }
 
     private static int FindSchemeStart(string text, int minPos, int sep)
     {
       int start = sep;
-      while (start > minPos && IsSchemeChar(text[start - 1]))
+      int floor = Math.Max(minPos, sep - MaxSchemeLength);
+      while (start > floor && IsSchemeChar(text[start - 1]))
         start--;
       while (start < sep && !char.IsAsciiLetter(text[start]))
         start++;
@@ -402,7 +484,9 @@ namespace keepass2android.modern.Core
       for (int i = start; i < limit; i++)
       {
         char c = text[i];
-        if (c == '"' || c == '\'' || c == '<' || c == '>')
+        if (c == '"' || c == '<' || c == '>')
+          return i;
+        if (c == '\'' && (i + 1 >= limit || IsQuoteCloseBoundary(text[i + 1])))
           return i;
         if (c == '(')
         {
@@ -486,15 +570,29 @@ namespace keepass2android.modern.Core
       return urlEnd;
     }
 
-    private static bool TryMatchHostAfterAt(string text, int start, out int hostEnd)
+    private static bool TryMatchHostAfterAt(string text, int start, out int hostEnd, out bool requiresPasswordColon)
     {
       hostEnd = start;
+      requiresPasswordColon = false;
       if (start >= text.Length)
         return false;
 
       if (text[start] == '[')
       {
-        int closeBracket = text.IndexOf(']', start + 1);
+        // Bound the scan to MaxIpv6LiteralLength so pathological "@[" runs stay O(1) with no large allocations.
+        int maxScan = Math.Min(text.Length, start + 1 + MaxIpv6LiteralLength);
+        int closeBracket = -1;
+        for (int i = start + 1; i < maxScan; i++)
+        {
+          char ch = text[i];
+          if (ch == ']')
+          {
+            closeBracket = i;
+            break;
+          }
+          if (ch == ' ' || ch == '[' || ch == '@' || ch == '/')
+            return false;
+        }
         if (closeBracket <= start + 1)
           return false;
 
@@ -509,28 +607,34 @@ namespace keepass2android.modern.Core
       }
 
       int idx = start;
-      while (idx < text.Length && IsHostChar(text[idx]))
+      int maxHostEnd = Math.Min(text.Length, start + MaxDnsHostLength + 1);
+      while (idx < maxHostEnd && IsHostChar(text[idx]))
         idx++;
-      if (idx == start)
+      if (idx == start || idx - start > MaxDnsHostLength)
         return false;
 
       string host = text.Substring(start, idx - start).TrimEnd('.');
       if (host.Length == 0 || Uri.CheckHostName(host) == UriHostNameType.Unknown)
         return false;
 
-      bool hasPort = idx < text.Length && text[idx] == ':' && ConsumePort(text, idx) > idx + 1;
+      int portEnd = (idx < text.Length && text[idx] == ':') ? ConsumePort(text, idx) : idx;
+      bool hasPort = portEnd > idx + 1;
       bool hasDot = host.IndexOf('.') >= 0;
-      if (!hasDot && !hasPort)
-        return false;
+      int afterHost = hasPort ? portEnd : idx;
+      bool hasPath = afterHost < text.Length && text[afterHost] == '/';
 
-      hostEnd = hasPort ? ConsumePort(text, idx) : idx;
+      // Single-label hosts without a port or /path (e.g. localhost, nas) are still redacted
+      // when preceded by a user:pass colon, avoiding false positives on plain "foo@bar" text.
+      requiresPasswordColon = !hasDot && !hasPort && !hasPath;
+      hostEnd = afterHost;
       return true;
     }
 
     private static int ConsumePort(string text, int colonIdx)
     {
       int idx = colonIdx + 1;
-      while (idx < text.Length && char.IsAsciiDigit(text[idx]))
+      int maxPortEnd = Math.Min(text.Length, colonIdx + 6);
+      while (idx < maxPortEnd && char.IsAsciiDigit(text[idx]))
         idx++;
       return idx > colonIdx + 1 ? idx : colonIdx;
     }
@@ -538,18 +642,36 @@ namespace keepass2android.modern.Core
     private static int FindCredentialClauseStart(string text, int minPos, int atIdx)
     {
       int start = minPos;
+      int innerSingleQuotes = 0;
       for (int i = atIdx - 1; i >= minPos; i--)
       {
         char c = text[i];
-        if (c == '"' || c == '\'' || c == '(' || c == '<' || c == '{')
+        if (c == '"' || c == '(' || c == '<' || c == '{')
           return i + 1;
+        if (c == '\'')
+        {
+          bool isOpen = i == minPos || IsOpeningQuotePrefix(text[i - 1]);
+          bool isClose = i + 1 < atIdx && IsQuoteCloseBoundary(text[i + 1]);
+          if (isClose && !isOpen)
+          {
+            innerSingleQuotes++;
+          }
+          else if (isOpen)
+          {
+            if (innerSingleQuotes > 0)
+              innerSingleQuotes--;
+            else
+              return i + 1;
+          }
+          continue;
+        }
         if ((c == ':' || c == ';' || c == ',') && i + 1 < atIdx && text[i + 1] == ' ')
           return i + 2;
       }
       return start;
     }
 
-    private static int FindCredentialStart(string text, int clauseStart, int atIdx)
+    private static int FindCredentialStart(string text, int clauseStart, int atIdx, out bool hasPasswordColon)
     {
       // Look for user:pass (allowing spaces and '@' inside the password) within the clause.
       int firstColon = -1;
@@ -562,11 +684,57 @@ namespace keepass2android.modern.Core
         }
       }
 
-      int anchor = firstColon >= 0 ? firstColon : atIdx;
+      hasPasswordColon = firstColon >= 0;
+      int anchor = hasPasswordColon ? firstColon : atIdx;
       int start = anchor;
       while (start > clauseStart && text[start - 1] != ' ' && text[start - 1] != '=')
         start--;
       return start;
+    }
+
+    private static bool IsQuoteCloseBoundary(char nextChar)
+    {
+      return nextChar == ' '
+          || nextChar == ':'
+          || nextChar == ';'
+          || nextChar == ','
+          || nextChar == '.'
+          || nextChar == ')'
+          || nextChar == ']'
+          || nextChar == '}'
+          || nextChar == '>'
+          || nextChar == '!'
+          || nextChar == '?';
+    }
+
+    private static bool IsOpeningQuotePrefix(char prevChar)
+    {
+      return prevChar == ' '
+          || prevChar == '='
+          || prevChar == '('
+          || prevChar == '['
+          || prevChar == '{'
+          || prevChar == '<'
+          || prevChar == ':';
+    }
+
+    private static bool MatchesVaultExtensionAt(string text, int dotIndex, int limit)
+    {
+      ReadOnlySpan<char> slice = text.AsSpan(dotIndex, Math.Min(limit - dotIndex, 6));
+      return StartsWithExtensionToken(slice, ".kdbx")
+          || StartsWithExtensionToken(slice, ".kdb")
+          || StartsWithExtensionToken(slice, ".keyx")
+          || StartsWithExtensionToken(slice, ".key");
+    }
+
+    private static bool StartsWithExtensionToken(ReadOnlySpan<char> slice, string ext)
+    {
+      if (slice.Length < ext.Length
+          || !slice.Slice(0, ext.Length).Equals(ext.AsSpan(), StringComparison.OrdinalIgnoreCase))
+      {
+        return false;
+      }
+      return slice.Length == ext.Length || !char.IsAsciiLetterOrDigit(slice[ext.Length]);
     }
 
     private static bool ContainsVaultExtension(ReadOnlySpan<char> token)

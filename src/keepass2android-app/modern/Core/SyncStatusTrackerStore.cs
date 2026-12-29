@@ -47,6 +47,8 @@ namespace keepass2android.modern.Core
     private sealed class Entry
     {
       public bool IsSyncing;
+      public bool SyncStartedAfterLastScrub;
+      public bool SuppressNextResumeAutoSync;
       public long ScrubSequence;
       public string? ObservedServerHash;
       public bool ObservedServerChanged;
@@ -91,6 +93,7 @@ namespace keepass2android.modern.Core
           if (_entries.TryGetValue(hashedKey!, out var entry))
           {
             ClearSensitiveFieldsLocked(entry);
+            entry.SyncStartedAfterLastScrub = false;
             entry.ScrubSequence = seq;
           }
           else
@@ -106,9 +109,39 @@ namespace keepass2android.modern.Core
           foreach (var entry in _entries.Values)
           {
             ClearSensitiveFieldsLocked(entry);
+            entry.SyncStartedAfterLastScrub = false;
             entry.ScrubSequence = seq;
           }
         }
+      }
+    }
+
+    public void SuppressNextResumeAutoSync(string? rawPath)
+    {
+      string? hashedKey = ComputeKeyHash(rawPath);
+      if (string.IsNullOrEmpty(hashedKey))
+        return;
+
+      lock (_syncLock)
+      {
+        Entry entry = GetOrCreateEntryLocked(hashedKey!);
+        entry.SuppressNextResumeAutoSync = true;
+      }
+    }
+
+    public bool ConsumeSuppressNextResumeAutoSync(string? rawPath)
+    {
+      string? hashedKey = ComputeKeyHash(rawPath);
+      if (string.IsNullOrEmpty(hashedKey))
+        return false;
+
+      lock (_syncLock)
+      {
+        if (!_entries.TryGetValue(hashedKey!, out var entry) || !entry.SuppressNextResumeAutoSync)
+          return false;
+
+        entry.SuppressNextResumeAutoSync = false;
+        return true;
       }
     }
 
@@ -172,6 +205,7 @@ namespace keepass2android.modern.Core
       {
         Entry entry = GetOrCreateEntryLocked(hashedKey!);
         entry.IsSyncing = true;
+        entry.SyncStartedAfterLastScrub = true;
         entry.LastSyncAttemptElapsedMs = nowElapsedMs;
         return EffectiveScrubSequenceLocked(entry);
       }
@@ -213,11 +247,17 @@ namespace keepass2android.modern.Core
           return false;
 
         entry ??= GetOrCreateEntryLocked(hashedKey!);
+        long currentScrubSeq = EffectiveScrubSequenceLocked(entry);
+        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != currentScrubSeq;
+        if (scrubbedSinceStart && entry.SyncStartedAfterLastScrub)
+        {
+          // A newer sync started after the scrub; ignore this stale pre-scrub completion completely.
+          return false;
+        }
+
         bool wasSyncing = entry.IsSyncing;
         entry.IsSyncing = false;
 
-        long currentScrubSeq = EffectiveScrubSequenceLocked(entry);
-        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != currentScrubSeq;
         if (!allowed || scrubbedSinceStart)
         {
           // Never repopulate titles, hashes, or messages after vault lock/close or scrub.
@@ -304,9 +344,12 @@ namespace keepass2android.modern.Core
           return false;
 
         entry ??= GetOrCreateEntryLocked(hashedKey!);
+        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != EffectiveScrubSequenceLocked(entry);
+        if (scrubbedSinceStart && entry.SyncStartedAfterLastScrub)
+          return false;
+
         bool wasSyncing = entry.IsSyncing;
         entry.IsSyncing = false;
-        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != EffectiveScrubSequenceLocked(entry);
         if (!allowed || scrubbedSinceStart)
         {
           ClearSensitiveFieldsLocked(entry);
@@ -345,9 +388,12 @@ namespace keepass2android.modern.Core
           return false;
 
         entry ??= GetOrCreateEntryLocked(hashedKey!);
+        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != EffectiveScrubSequenceLocked(entry);
+        if (scrubbedSinceStart && entry.SyncStartedAfterLastScrub)
+          return false;
+
         bool wasSyncing = entry.IsSyncing;
         entry.IsSyncing = false;
-        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != EffectiveScrubSequenceLocked(entry);
         if (!allowed || scrubbedSinceStart)
         {
           ClearSensitiveFieldsLocked(entry);
@@ -383,9 +429,12 @@ namespace keepass2android.modern.Core
           return false;
 
         entry ??= GetOrCreateEntryLocked(hashedKey!);
+        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != EffectiveScrubSequenceLocked(entry);
+        if (scrubbedSinceStart && entry.SyncStartedAfterLastScrub)
+          return false;
+
         bool wasSyncing = entry.IsSyncing;
         entry.IsSyncing = false;
-        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != EffectiveScrubSequenceLocked(entry);
         if (!allowed || scrubbedSinceStart)
         {
           ClearSensitiveFieldsLocked(entry);
@@ -426,9 +475,12 @@ namespace keepass2android.modern.Core
           return false;
 
         entry ??= GetOrCreateEntryLocked(hashedKey!);
+        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != EffectiveScrubSequenceLocked(entry);
+        if (scrubbedSinceStart && entry.SyncStartedAfterLastScrub)
+          return false;
+
         bool wasSyncing = entry.IsSyncing;
         entry.IsSyncing = false;
-        bool scrubbedSinceStart = startScrubToken.HasValue && startScrubToken.Value != EffectiveScrubSequenceLocked(entry);
         if (!allowed || scrubbedSinceStart)
         {
           ClearSensitiveFieldsLocked(entry);
@@ -456,7 +508,9 @@ namespace keepass2android.modern.Core
       entry.LastChangeSummary = null;
       entry.ObservedServerHash = null;
       entry.ObservedServerChanged = false;
+      entry.ErrorKind = SyncErrorKind.None;
       entry.LastMessage = null;
+      entry.SuppressNextResumeAutoSync = false;
     }
 
     private Entry GetOrCreateEntryLocked(string hashedKey)

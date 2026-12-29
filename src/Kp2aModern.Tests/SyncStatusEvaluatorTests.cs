@@ -409,5 +409,120 @@ namespace Kp2aModern.Tests
       Assert.DoesNotContain('\n', lines[0]);
       Assert.EndsWith("\u2026", lines[0]);
     }
+
+    [Fact]
+    public void SanitizeStatusMessage_RedactsApostrophesInQuotedAndUnquotedUrlsAndSingleLabelBareHosts()
+    {
+      // RFC 3986 apostrophe in single-quoted URL path
+      string bobPath = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Cannot read 'https://user:pw@cloud.example/dav/Bob's Vault/db.kdbx': 403");
+      Assert.Equal("Cannot read '[remote location]': 403", bobPath);
+      Assert.DoesNotContain("Bob", bobPath, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("db.kdbx", bobPath, StringComparison.OrdinalIgnoreCase);
+
+      // RFC 3986 apostrophe in single-quoted query token
+      string queryApostrophe = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error 'https://host.example/db.kdbx?token=a'b'");
+      Assert.Equal("Error '[remote location]'", queryApostrophe);
+      Assert.DoesNotContain("token", queryApostrophe, StringComparison.OrdinalIgnoreCase);
+
+      // Single-quoted URL with inner single-quoted word in password
+      string quotedInnerPass = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Error: 'sftp://alice:my 'pass' word@vault.example.test/db.kdbx'");
+      Assert.Equal("Error: '[remote location]'", quotedInnerPass);
+      Assert.DoesNotContain("pass", quotedInnerPass, StringComparison.OrdinalIgnoreCase);
+      Assert.DoesNotContain("word", quotedInnerPass, StringComparison.OrdinalIgnoreCase);
+
+      // Unquoted URL containing apostrophe in folder name
+      string unquotedApostrophe = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Cannot read https://user:pw@cloud.example/dav/Bob's Vault/db.kdbx: 403");
+      Assert.Equal("Cannot read [remote location]: 403", unquotedApostrophe);
+
+      // Separate quoted non-URL prose after a quoted URL stays intact
+      string separateQuotes = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Cannot read 'https://a.example/db' with 'other info'");
+      Assert.Equal("Cannot read '[remote location]' with 'other info'", separateQuotes);
+
+      // Two quoted URLs in the same message are redacted independently
+      string twoQuotedUrls = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Failed 'https://a.example/db' and 'https://b.example/db'");
+      Assert.Equal("Failed '[remote location]' and '[remote location]'", twoQuotedUrls);
+
+      // Bare credentials for single-label hosts (with password colon and/or /path)
+      string bareNas = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed for alice:s3cr3t@nas/vault.kdbx");
+      Assert.Equal("Auth failed for [remote location]", bareNas);
+
+      string bareLocalhost = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed for alice:s3cr3t@localhost");
+      Assert.Equal("Auth failed for [remote location]", bareLocalhost);
+
+      string bareUserPath = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed for alice@nas/vault.kdbx");
+      Assert.Equal("Auth failed for [remote location]", bareUserPath);
+
+      // Bare credentials containing apostrophe or inner single quotes in password
+      string bareApostrophe = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed: alice:o'brien@vault.example.test");
+      Assert.Equal("Auth failed: [remote location]", bareApostrophe);
+
+      string bareInnerQuotes = SyncStatusEvaluator.SanitizeStatusMessage(
+          "Auth failed: alice:my 'pass' word@vault.example.test");
+      Assert.Equal("Auth failed: [remote location]", bareInnerQuotes);
+
+      // Plain prose single-label token without colon/dot/port/path is not false-positived
+      string plainProse = SyncStatusEvaluator.SanitizeStatusMessage("Contact foo@bar");
+      Assert.Equal("Contact foo@bar", plainProse);
+    }
+
+    [Fact]
+    public void SanitizeStatusMessage_HandlesPathologicalAtBracketAndSpacedAtInputsInLinearTime()
+    {
+      string repeatedAtBracket = string.Concat(System.Linq.Enumerable.Repeat("@[", 20_000));
+      string repeatedAtBracketA = string.Concat(System.Linq.Enumerable.Repeat("@[a", 20_000)) + "]";
+      string repeatedSpacedAtHost = string.Concat(System.Linq.Enumerable.Repeat(" @a.b", 20_000));
+
+      var sw = System.Diagnostics.Stopwatch.StartNew();
+      string r1 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedAtBracket);
+      string r2 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedAtBracketA);
+      string r3 = SyncStatusEvaluator.SanitizeStatusMessage(repeatedSpacedAtHost);
+      sw.Stop();
+
+      Assert.True(sw.ElapsedMilliseconds < 2_000, $"Expected linear-time redaction, took {sw.ElapsedMilliseconds} ms.");
+      Assert.True(r1.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+      Assert.True(r2.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+      Assert.True(r3.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
+    }
+
+    [Fact]
+    public void SyncDiffEngine_SuppressesEntryTitlesWhenEitherSideEnablesProtectTitle()
+    {
+      DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1700002000L);
+      // Remote has ProtectTitle = false (plaintext title present), local has ProtectTitle = true and deletes the entry.
+      var remoteSnap = new SyncDiffSnapshot(
+          new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase)
+          {
+            ["e1"] = new SyncDiffItemSnapshot("e1", isGroup: false, safeTitle: "Top Secret Account", 100, 100, false, "root"),
+            ["g1"] = new SyncDiffItemSnapshot("g1", isGroup: true, safeTitle: "Finance", 100, 100, false, "root")
+          },
+          protectTitle: false);
+
+      var localProtectedEmpty = new SyncDiffSnapshot(
+          new Dictionary<string, SyncDiffItemSnapshot>(StringComparer.OrdinalIgnoreCase)
+          {
+            ["g1"] = new SyncDiffItemSnapshot("g1", isGroup: true, safeTitle: "Finance", 100, 100, false, "root")
+          },
+          protectTitle: true);
+
+      SyncChangeSummary single = SyncDiffEngine.ComputeSingleDirection(remoteSnap, localProtectedEmpty, SyncChangeDirection.Sent, now);
+      Assert.Equal(1, single.DeletedCount);
+      Assert.DoesNotContain(single.Items, i => i.SafeLabel.Contains("Top Secret", StringComparison.OrdinalIgnoreCase));
+      Assert.Equal("(Untitled entry)", single.Items[0].SafeLabel);
+
+      SyncChangeSummary merged = SyncDiffEngine.ComputeMerged(localProtectedEmpty, remoteSnap, localProtectedEmpty, now);
+      Assert.Equal(1, merged.DeletedCount);
+      Assert.DoesNotContain(merged.Items, i => i.SafeLabel.Contains("Top Secret", StringComparison.OrdinalIgnoreCase));
+      Assert.Equal("(Untitled entry)", merged.Items[0].SafeLabel);
+    }
   }
 }
