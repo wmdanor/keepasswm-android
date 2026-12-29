@@ -264,11 +264,10 @@ namespace keepass2android
 
     public string Encrypt(string textToEncrypt, Javax.Crypto.Cipher authenticatedCipher = null)
     {
-      var cipher = authenticatedCipher ?? _cipher;
-      if (cipher == null)
-        throw new Java.Security.GeneralSecurityException("Biometric encryption cipher is unavailable");
+      if (authenticatedCipher == null)
+        throw new Java.Security.GeneralSecurityException("Authenticated biometric encryption cipher is required");
       Kp2aLog.Log("FP: Encrypting");
-      return Base64.EncodeToString(cipher.DoFinal(System.Text.Encoding.UTF8.GetBytes(textToEncrypt)), 0);
+      return Base64.EncodeToString(authenticatedCipher.DoFinal(System.Text.Encoding.UTF8.GetBytes(textToEncrypt)), 0);
     }
 
 

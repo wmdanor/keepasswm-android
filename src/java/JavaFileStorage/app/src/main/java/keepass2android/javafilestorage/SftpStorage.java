@@ -912,6 +912,15 @@ public class SftpStorage extends JavaFileStorageBase {
 										String kexAlgorithms, String shkAlgorithms)
 			throws UnsupportedEncodingException {
 
+		Map<String, String> options = new OptionMapBuilder()
+				.addOption(SFTP_CONNECT_TIMEOUT_OPTION_NAME, connectTimeoutSec, cTimeoutResolver)
+				.addOption(SFTP_KEYNAME_OPTION_NAME, keyName, nonBlankStringResolver)
+				.addOption(SSH_CFG_KEX, kexAlgorithms, nonBlankStringResolver)
+				.addOption(SSH_CFG_SERVER_HOST_KEY, shkAlgorithms, nonBlankStringResolver)
+				.build();
+
+		String fullPath = SftpUriCodec.buildFullPath(host, port, localPath, username, null, options);
+
 		if (_credentialStore != null) {
 			if (password != null && !password.isEmpty()) {
 				_credentialStore.savePassword(host, port, username, password);
@@ -921,14 +930,7 @@ public class SftpStorage extends JavaFileStorageBase {
 			}
 		}
 
-		Map<String, String> options = new OptionMapBuilder()
-				.addOption(SFTP_CONNECT_TIMEOUT_OPTION_NAME, connectTimeoutSec, cTimeoutResolver)
-				.addOption(SFTP_KEYNAME_OPTION_NAME, keyName, nonBlankStringResolver)
-				.addOption(SSH_CFG_KEX, kexAlgorithms, nonBlankStringResolver)
-				.addOption(SSH_CFG_SERVER_HOST_KEY, shkAlgorithms, nonBlankStringResolver)
-				.build();
-
-		return SftpUriCodec.buildFullPath(host, port, localPath, username, null, options);
+		return fullPath;
 	}
 
 	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings

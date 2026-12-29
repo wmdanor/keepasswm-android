@@ -111,8 +111,14 @@ jobs:
 
       - name: Compute release version metadata
         id: meta
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${PR_HEAD_SHA}" ]; then
+            SHORT_SHA="${PR_HEAD_SHA:0:7}"
+          else
+            SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          fi
           BUILD_NUM="${GITHUB_RUN_NUMBER}"
           VERSION_CODE="$((25800 + BUILD_NUM))"
           RELEASE_VER="1.17-wm.${BUILD_NUM}"
