@@ -43,7 +43,6 @@ namespace keepass2android.modern.Core
       "MoveElementsTask",
       "CreateEntryThenCloseTask",
       "SaveLoginTask",
-      "OpenLastElementTask",
       "NavigateToFolder",
       "NavigateToFolderAndLaunchMoveElementTask"
     };

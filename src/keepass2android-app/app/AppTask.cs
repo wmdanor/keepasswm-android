@@ -334,8 +334,6 @@ namespace keepass2android
           return new CreateEntryThenCloseTask();
         case nameof(SaveLoginTask):
           return new SaveLoginTask();
-        case nameof(OpenLastElementTask):
-          return new OpenLastElementTask();
         case nameof(NavigateToFolder):
           return new NavigateToFolder();
         case nameof(NavigateToFolderAndLaunchMoveElementTask):
