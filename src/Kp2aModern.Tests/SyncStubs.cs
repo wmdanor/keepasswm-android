@@ -148,6 +148,12 @@ namespace KeePassLib
   {
     Default
   }
+
+  public class PwDatabase
+  {
+    public bool IsClosed { get; private set; }
+    public virtual void Close() => IsClosed = true;
+  }
 }
 
 namespace KeePassLib.Security
@@ -247,7 +253,8 @@ namespace keepass2android
     void StoreOpenedFileAsRecent(IOConnectionInfo ioc, string keyfile, bool updateTimestamp);
 
     Database LoadDatabase(IOConnectionInfo ioc, MemoryStream data, CompositeKey key, IKp2aStatusLogger logger,
-      IDatabaseFormat format, bool makeCurrent, IDatabaseModificationWatcher watcher, bool replaceOnly = false);
+      IDatabaseFormat format, bool makeCurrent, IDatabaseModificationWatcher watcher, bool replaceOnly = false,
+      PwDatabase? preloadedDatabase = null);
 
     void CloseDatabase(Database database);
 
@@ -346,9 +353,10 @@ namespace keepass2android
   /// The file is one line for each entry. If the first line starts with "#", it has the time when the master password
   /// was changed and the password itself. Lines starting with "-" represent permanent deletion tombstones.
   /// </summary>
-  public class Database
+  public class Database : PwDatabase
   {
-    public IOConnectionInfo Ioc { get; init; } = new IOConnectionInfo();
+    public IOConnectionInfo Ioc { get; set; } = new IOConnectionInfo();
+    public IDatabaseFormat DatabaseFormat { get; set; } = new KdbxDatabaseFormat(KdbxFormat.Default);
     public SortedSet<string> Lines { get; set; } = new SortedSet<string>();
     public SortedSet<string> DeletedLines { get; set; } = new SortedSet<string>();
     public Database KpDatabase => this;
@@ -359,6 +367,15 @@ namespace keepass2android
     private long _syncGeneration;
     private long _activeSyncGeneration;
     private DateTime _lastSyncTime = DateTime.MaxValue;
+
+    public static Action? OnStreamOpen { get; set; }
+    public static Action<PwDatabase>? OnPreloadedClosed { get; set; }
+
+    public override void Close()
+    {
+      base.Close();
+      OnPreloadedClosed?.Invoke(this);
+    }
 
     public bool SynchronizationRunning
     {
@@ -440,6 +457,7 @@ namespace keepass2android
 
     public static Database Open(Stream stream, CompositeKey key)
     {
+      OnStreamOpen?.Invoke();
       using var reader = new StreamReader(stream, Encoding.UTF8);
       var lines = reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
       var result = new Database { MasterKey = key };
@@ -474,7 +492,10 @@ namespace keepass2android
       {
         var other = Open(new MemoryStream(data.ToArray()), OtherVersion.MasterKey);
         if (!OtherVersion.IsMasterKeyEntered && UsesKeyOf(other, ownKeyWinsTie))
+        {
+          other.Close();
           throw;
+        }
         return other;
       }
     }
@@ -486,15 +507,43 @@ namespace keepass2android
 
     public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion, out SyncDiffSnapshot remoteSnapshot)
     {
+      PwDatabase? preloaded = null;
+      try
+      {
+        return NeedsMergeWith(otherVersion, hasOwnVersion, out remoteSnapshot, out preloaded);
+      }
+      finally
+      {
+        preloaded?.Close();
+      }
+    }
+
+    public bool NeedsMergeWith(
+        Stream otherVersion,
+        bool hasOwnVersion,
+        out SyncDiffSnapshot remoteSnapshot,
+        out PwDatabase? preloadedRemoteDb)
+    {
+      preloadedRemoteDb = null;
       var other = OpenOtherVersion(otherVersion);
       remoteSnapshot = other.CaptureSyncDiffSnapshot();
+      bool needsMerge;
       if (other.MasterKey != MasterKey)
-        return true;
-      if (!hasOwnVersion)
-        return false;
-      bool missingLive = Lines.Any(l => !other.Lines.Contains(l) && !other.DeletedLines.Contains(l));
-      bool missingDeletion = DeletedLines.Any(d => other.Lines.Contains(d) || !other.DeletedLines.Contains(d));
-      return missingLive || missingDeletion;
+      {
+        needsMerge = true;
+      }
+      else if (!hasOwnVersion)
+      {
+        needsMerge = false;
+      }
+      else
+      {
+        bool missingLive = Lines.Any(l => !other.Lines.Contains(l) && !other.DeletedLines.Contains(l));
+        bool missingDeletion = DeletedLines.Any(d => other.Lines.Contains(d) || !other.DeletedLines.Contains(d));
+        needsMerge = missingLive || missingDeletion;
+      }
+      preloadedRemoteDb = other;
+      return needsMerge;
     }
 
     public int ShadowCheckCallCount { get; private set; }
@@ -504,6 +553,19 @@ namespace keepass2android
     public void MergeOtherVersion(Stream otherVersion, bool ownKeyWinsTie = false)
     {
       var other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+      try
+      {
+        MergeOtherVersion(other, ownKeyWinsTie);
+      }
+      finally
+      {
+        other.Close();
+      }
+    }
+
+    public void MergeOtherVersion(PwDatabase otherDb, bool ownKeyWinsTie = false)
+    {
+      var other = (Database)otherDb;
       DeletedLines.UnionWith(other.DeletedLines);
       Lines.UnionWith(other.Lines);
       Lines.ExceptWith(DeletedLines);
@@ -519,7 +581,23 @@ namespace keepass2android
         bool ownKeyWinsTie,
         out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
     {
-      MergeOtherVersion(otherVersion, ownKeyWinsTie);
+      var other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+      try
+      {
+        MergeOtherVersion(other, ownKeyWinsTie, out shadowResult);
+      }
+      finally
+      {
+        other.Close();
+      }
+    }
+
+    public void MergeOtherVersion(
+        PwDatabase otherDb,
+        bool ownKeyWinsTie,
+        out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
+    {
+      MergeOtherVersion(otherDb, ownKeyWinsTie);
       ShadowCheckCallCount++;
       shadowResult = ShadowCheckProvider != null
           ? ShadowCheckProvider()
@@ -629,14 +707,16 @@ namespace keepass2android
     private readonly Database _db;
     private readonly Stream _original;
     private readonly IDatabaseModificationWatcher _watcher;
+    private PwDatabase? _preloadedRemoteDb;
 
     public SaveDb(IKp2aApp app, OnOperationFinishedHandler handler, Database db, bool dontSave, Stream original,
-      IDatabaseModificationWatcher? watcher) : base(app, handler)
+      IDatabaseModificationWatcher? watcher, PwDatabase? preloadedRemoteDb = null) : base(app, handler)
     {
       _app = app;
       _db = db;
       _original = original;
       _watcher = watcher ?? new NullDatabaseModificationWatcher();
+      _preloadedRemoteDb = preloadedRemoteDb;
     }
 
     public bool DoNotSetStatusLoggerMessage { get; set; }
@@ -663,7 +743,12 @@ namespace keepass2android
       KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult;
       try
       {
-        _db.MergeOtherVersion(data, false, out shadowResult);
+        PwDatabase? preloaded = _preloadedRemoteDb;
+        _preloadedRemoteDb = null;
+        if (preloaded != null)
+          _db.MergeOtherVersion(preloaded, false, out shadowResult);
+        else
+          _db.MergeOtherVersion(data, false, out shadowResult);
       }
       finally
       {

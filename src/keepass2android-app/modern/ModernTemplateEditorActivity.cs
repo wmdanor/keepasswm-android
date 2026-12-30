@@ -54,17 +54,19 @@ namespace keepass2android.modern
       ModernFieldType.Multiline,
       ModernFieldType.ProtectedMultiline,
       ModernFieldType.Url,
-      ModernFieldType.Date
+      ModernFieldType.Date,
+      ModernFieldType.YearMonth
     };
 
-    private static readonly string[] TypeDisplayLabels =
+    private string[] GetTypeDisplayLabels() => new[]
     {
       "Text",
       "Protected",
       "Multiline",
       "Protected Multiline",
       "URL",
-      "Date"
+      GetString(Resource.String.modern_field_type_date),
+      GetString(Resource.String.modern_field_type_year_month)
     };
 
     private ActivityDesign _activityDesign;
@@ -426,17 +428,29 @@ namespace keepass2android.modern
 
           var spinner = new Spinner(this);
           int typeIdx = Array.IndexOf(SelectableTypes, rowModel.Field.FieldType);
-          ModernUiWidgets.StyleSpinner(this, spinner, TypeDisplayLabels, typeIdx >= 0 ? typeIdx : 0);
+          ModernUiWidgets.StyleSpinner(this, spinner, GetTypeDisplayLabels(), typeIdx >= 0 ? typeIdx : 0);
           rowModel.TypeSpinner = spinner;
           subRow.AddView(spinner, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+
+          string DefaultHintFor(ModernFieldType ft) => ft switch
+          {
+            ModernFieldType.Date => GetString(Resource.String.modern_field_default_date_hint),
+            ModernFieldType.YearMonth => GetString(Resource.String.modern_field_default_year_month_hint),
+            _ => GetString(Resource.String.modern_field_default_hint)
+          };
 
           var defEdit = ModernUiWidgets.CreateInputBox(
               this,
               rowModel.Field.DefaultValue,
-              GetString(Resource.String.modern_field_default_hint),
+              DefaultHintFor(rowModel.Field.FieldType),
               textSizeSp: 13f,
               onAltSurface: true);
           rowModel.DefaultEdit = defEdit;
+          spinner.ItemSelected += (s, args) =>
+          {
+            int pos = Math.Clamp(args.Position, 0, SelectableTypes.Length - 1);
+            defEdit.Hint = DefaultHintFor(SelectableTypes[pos]);
+          };
           subRow.AddView(defEdit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f) { MarginStart = Dp(6) });
 
           box.AddView(subRow);
