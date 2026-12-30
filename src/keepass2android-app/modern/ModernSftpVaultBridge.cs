@@ -368,18 +368,27 @@ namespace keepass2android.modern
       string keyName = ModernSftpVaultKeyHelper.BuildVaultKeyName(config.KeySelector);
       string? transportOpt = isKpwmSync ? KpwmSyncUriHelper.TransportKpwmSyncV1 : null;
       var sftpStorage = new Keepass2android.Javafilestorage.SftpStorage(activity.ApplicationContext);
-      string sftpPath = sftpStorage.BuildFullPath(
-          host,
-          port,
-          remotePath,
-          username,
-          null,
-          config.ConnectTimeoutSec > 0 ? config.ConnectTimeoutSec : Keepass2android.Javafilestorage.SftpStorage.UnsetSftpConnectTimeout,
-          keyName,
-          null,
-          string.IsNullOrWhiteSpace(config.KexAlgorithms) ? null : config.KexAlgorithms!.Trim(),
-          string.IsNullOrWhiteSpace(config.ServerHostKeyAlgorithms) ? null : config.ServerHostKeyAlgorithms!.Trim(),
-          transportOpt);
+      string sftpPath;
+      try
+      {
+        sftpPath = sftpStorage.BuildFullPath(
+            host,
+            port,
+            remotePath,
+            username,
+            null,
+            config.ConnectTimeoutSec > 0 ? config.ConnectTimeoutSec : Keepass2android.Javafilestorage.SftpStorage.UnsetSftpConnectTimeout,
+            keyName,
+            null,
+            string.IsNullOrWhiteSpace(config.KexAlgorithms) ? null : config.KexAlgorithms!.Trim(),
+            string.IsNullOrWhiteSpace(config.ServerHostKeyAlgorithms) ? null : config.ServerHostKeyAlgorithms!.Trim(),
+            transportOpt);
+      }
+      catch (Exception ex)
+      {
+        error = Util.GetErrorMessage(ex);
+        return false;
+      }
 
       var sftpIoc = IOConnectionInfo.FromPath(sftpPath);
       var targetStorage = App.Kp2a.GetFileStorage(sftpIoc, allowCache: true) as CachingFileStorage;

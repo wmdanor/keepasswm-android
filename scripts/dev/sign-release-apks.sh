@@ -28,7 +28,7 @@ die() {
 }
 
 [[ "$BUILD_NUM" =~ ^[0-9]+$ ]] || die "Invalid build number."
-EXPECTED_VERSION_CODE="$((25800 + BUILD_NUM))"
+EXPECTED_VERSION_CODE="$((25800 + 10#$BUILD_NUM))"
 SHORT_SHA_PATTERN='[0-9a-f]{7}'
 if [[ -n "$EXPECTED_HEAD_SHA" ]]; then
     [[ "$EXPECTED_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || die "Invalid head commit SHA."

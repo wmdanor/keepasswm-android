@@ -313,7 +313,8 @@ namespace keepass2android
     public void OnBiometricAuthSucceeded(AndroidX.Biometric.BiometricPrompt.CryptoObject cryptoObject)
     {
       Kp2aLog.Log("OnFingerprintAuthSucceeded");
-      _biometryIdentifier?.StopListening();
+      var biometryIdentifier = _biometryIdentifier;
+      biometryIdentifier?.StopListening();
 
       var db = App.Kp2a.GetDbForQuickUnlock();
       if (db == null)
@@ -321,10 +322,14 @@ namespace keepass2android
         Finish();
         return;
       }
-      if (_biometryIdentifier is not BiometricDecryption biometricDec || cryptoObject?.Cipher == null)
+      if (IsFinishing || IsDestroyed || biometryIdentifier == null)
+      {
+        Kp2aLog.Log("QuickUnlock biometric auth ignored because activity is paused or finishing.");
+        return;
+      }
+      if (biometryIdentifier is not BiometricDecryption biometricDec || cryptoObject?.Cipher == null)
       {
         Kp2aLog.Log("QuickUnlock biometric auth missing CryptoObject or decryption state.");
-        HandleFingerprintKeyInvalidated();
         return;
       }
 
@@ -335,7 +340,6 @@ namespace keepass2android
       if (um != FingerprintUnlockMode.QuickUnlock && um != FingerprintUnlockMode.FullUnlock)
       {
         Kp2aLog.Log("QuickUnlock biometric auth rejected because biometric unlock is disabled.");
-        HandleFingerprintKeyInvalidated();
         return;
       }
 

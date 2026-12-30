@@ -9,6 +9,7 @@ on:
   workflow_run:
     workflows:
       - Modern UI Personal Build
+      - Transparent Security Audit Gate
     types:
       - completed
   workflow_dispatch:
@@ -37,7 +38,10 @@ jobs:
         (
           github.event_name == 'workflow_run' &&
           github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.path == '.github/workflows/modern-ui.yml' &&
+          (
+            github.event.workflow_run.path == '.github/workflows/modern-ui.yml' ||
+            github.event.workflow_run.path == '.github/workflows/security-audit-gate.yml'
+          ) &&
           github.event.workflow_run.head_repository.full_name == github.repository &&
           github.event.workflow_run.actor.login == 'wmdanor' &&
           github.event.workflow_run.triggering_actor.login == 'wmdanor'
@@ -57,6 +61,7 @@ jobs:
       statuses: write
     env:
       EVENT_NAME: ${{ github.event_name }}
+      RUN_PATH: ${{ github.event.workflow_run.path }}
       RUN_EVENT: ${{ github.event.workflow_run.event }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -86,7 +91,7 @@ jobs:
             PR_HEAD_SHA="$(jq -r .head.sha <<<"$PR")"
             BUILD_RUN="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/modern-ui.yml/runs" \
               -f head_sha="$PR_HEAD_SHA" -f status=completed \
-              | jq -c '.workflow_runs | map(select(.conclusion == "success" and .path == ".github/workflows/modern-ui.yml" and .head_repository.full_name == "'"${GITHUB_REPOSITORY}"'" and .actor.login == "wmdanor")) | .[0] // empty')"
+              | jq -c --arg repo "$GITHUB_REPOSITORY" '.workflow_runs | map(select(.conclusion == "success" and .path == ".github/workflows/modern-ui.yml" and .head_repository.full_name == $repo and .actor.login == "wmdanor" and .triggering_actor.login == "wmdanor")) | .[0] // empty')"
             if [ -z "$BUILD_RUN" ]; then
               echo "::error::No successful Modern UI Personal Build found for PR #${DISPATCH_PR_NUMBER} at ${PR_HEAD_SHA}."
               exit 1
@@ -98,6 +103,44 @@ jobs:
               echo "run_id=$(jq -r .id <<<"$BUILD_RUN")"
               echo "build_num=$(jq -r .run_number <<<"$BUILD_RUN")"
               echo "head_sha=${PR_HEAD_SHA}"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$RUN_PATH" = ".github/workflows/security-audit-gate.yml" ]; then
+            # Triggered after Transparent Security Audit Gate completes: sign any open non-draft same-repo PR
+            # by wmdanor whose current HEAD has passed the audit gate, has a green build, and is not yet signed.
+            CANDIDATES="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+              -f state=open -f base=modern-ui -f sort=updated -f direction=desc \
+              | jq -c '.[] | select(.draft == false and .head.repo.full_name == .base.repo.full_name and .user.login == "wmdanor")')"
+            FOUND_PR=""
+            FOUND_BUILD=""
+            while IFS= read -r PR; do
+              [ -z "$PR" ] && continue
+              PR_HEAD_SHA="$(jq -r .head.sha <<<"$PR")"
+              STATUSES="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${PR_HEAD_SHA}/status")"
+              AUDIT_STATE="$(jq -r '[.statuses[] | select(.context == "security-audit/transparent-review")] | .[0].state // "missing"' <<<"$STATUSES")"
+              SIGNED_STATE="$(jq -r '[.statuses[] | select(.context == "Signed APKs")] | .[0].state // "missing"' <<<"$STATUSES")"
+              if [ "$AUDIT_STATE" != "success" ] || [ "$SIGNED_STATE" = "success" ]; then
+                continue
+              fi
+              BUILD_RUN="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/modern-ui.yml/runs" \
+                -f head_sha="$PR_HEAD_SHA" -f status=completed \
+                | jq -c --arg repo "$GITHUB_REPOSITORY" '.workflow_runs | map(select(.conclusion == "success" and .path == ".github/workflows/modern-ui.yml" and .head_repository.full_name == $repo and .actor.login == "wmdanor" and .triggering_actor.login == "wmdanor")) | .[0] // empty')"
+              if [ -n "$BUILD_RUN" ]; then
+                FOUND_PR="$PR"
+                FOUND_BUILD="$BUILD_RUN"
+                break
+              fi
+            done <<< "$CANDIDATES"
+            if [ -z "$FOUND_PR" ]; then
+              echo "::notice::No audited, built, unsigned open pull request by wmdanor found after audit gate completion."
+              exit 0
+            fi
+            {
+              echo "kind=preview"
+              echo "pr_number=$(jq -r .number <<<"$FOUND_PR")"
+              echo "pr_title=$(jq -r '.title | gsub("[\\r\\n]+"; " ")' <<<"$FOUND_PR")"
+              echo "run_id=$(jq -r .id <<<"$FOUND_BUILD")"
+              echo "build_num=$(jq -r .run_number <<<"$FOUND_BUILD")"
+              echo "head_sha=$(jq -r .head.sha <<<"$FOUND_PR")"
             } >> "$GITHUB_OUTPUT"
           elif [ "$RUN_EVENT" = "pull_request" ]; then
             # Closed, draft, and superseded pull requests are not automatically signed with the release keystore.
@@ -112,7 +155,7 @@ jobs:
             AUDIT_STATE="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
               | jq -r '[.statuses[] | select(.context == "security-audit/transparent-review")] | .[0].state // "missing"')"
             if [ "$AUDIT_STATE" != "success" ]; then
-              echo "::notice::Skipping automatic PR preview signing for ${HEAD_SHA}: security-audit/transparent-review is '${AUDIT_STATE}'. Run workflow_dispatch with pr_number after review if an early preview APK is needed."
+              echo "::notice::Skipping automatic PR preview signing for ${HEAD_SHA}: security-audit/transparent-review is '${AUDIT_STATE}'. Signing will run automatically once the transparent security audit passes (or via workflow_dispatch with pr_number)."
               exit 0
             fi
             {

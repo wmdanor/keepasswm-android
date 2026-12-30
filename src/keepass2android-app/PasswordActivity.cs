@@ -2005,6 +2005,13 @@ namespace keepass2android
 
         if (um != FingerprintUnlockMode.FullUnlock)
         {
+          string migrationNoticeKey = IoUtil.GetIocPrefKey(_ioConnection, Kp2aApp.BiometricResetAfterSftpMigrationPrefSuffix);
+          if (_prefs.GetBoolean(migrationNoticeKey, false))
+          {
+            _prefs.Edit().Remove(migrationNoticeKey).Commit();
+            string msg = GetString(Resource.String.fingerprint_key_unavailable) + " " + new BiometricModule(this).GetReenableHint();
+            App.Kp2a.ShowMessage(this, msg, MessageSeverity.Info);
+          }
           return false;
         }
 

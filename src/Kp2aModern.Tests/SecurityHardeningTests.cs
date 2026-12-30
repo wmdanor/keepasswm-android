@@ -95,6 +95,36 @@ namespace Kp2aModern.Tests
       Assert.Equal("https://", failedHttps);
       Assert.DoesNotContain("supersecret", failedHttps);
       Assert.DoesNotContain("xyz", failedHttps);
+
+      // Password-only edits yield identical normalized SFTP paths (L2: must not delete the updated recent entry)
+      string legacyBeforeEdit = "sftp://alice:oldpass@nas.example.com:22/vaults/db.kdbx";
+      string cleanAfterEdit = "sftp://alice@nas.example.com:22/vaults/db.kdbx";
+      Assert.Equal(
+          UriCredentialSanitizer.StripCredentials(legacyBeforeEdit),
+          UriCredentialSanitizer.StripCredentials(cleanAfterEdit));
+    }
+
+    [Fact]
+    public void PlanStoredPathMigrations_PreservesRowsWhoseMigrationFailsAndAllowsRetry()
+    {
+      var rows = new[]
+      {
+        new ModernSftpVaultKeyHelper.StoredPathRow { Id = 1, FileName = "sftp://alice:only-copy@nas.example.com/db1.kdbx", KeyFile = "" },
+        new ModernSftpVaultKeyHelper.StoredPathRow { Id = 2, FileName = "sftp://bob:pw2@nas.example.com/db2.kdbx", KeyFile = "" },
+      };
+
+      // Simulate row 1 failing Keystore write (returned unchanged) while row 2 succeeds
+      var actions = ModernSftpVaultKeyHelper.PlanStoredPathMigrations(
+          rows,
+          fn => fn.Contains("alice") ? fn : UriCredentialSanitizer.StripCredentials(fn),
+          kf => (kf, null),
+          out var changes);
+
+      Assert.Single(actions);
+      Assert.Equal(2, actions[0].Id);
+      Assert.Equal("sftp://bob@nas.example.com/db2.kdbx", actions[0].NewFileName);
+      Assert.Single(changes);
+      Assert.Equal("sftp://bob:pw2@nas.example.com/db2.kdbx", changes[0].OldPath);
     }
   }
 }

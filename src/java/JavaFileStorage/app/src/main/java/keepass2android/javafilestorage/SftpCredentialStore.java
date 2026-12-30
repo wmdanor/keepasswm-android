@@ -27,7 +27,7 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.UnsupportedEncodingException;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -64,33 +64,92 @@ final class SftpCredentialStore {
 	private static final int GCM_TAG_LENGTH_BITS = 128;
 	private static final String VERSION_PREFIX = "v1:";
 
+	/** Package-private hook for testing Keystore failures on the JVM. */
+	interface KeyProvider {
+		SecretKey getOrCreateKey() throws GeneralSecurityException;
+	}
+
+	/** Package-private hook for testing SharedPreferences commit/read-back failures on the JVM. */
+	interface BackingStore {
+		String get(String key);
+
+		boolean put(String key, String value);
+
+		boolean remove(String key);
+
+		boolean contains(String key);
+
+		boolean clear();
+	}
+
+	private static final class MapBackingStore implements BackingStore {
+		private final Map<String, String> _map;
+
+		MapBackingStore(Map<String, String> map) {
+			_map = map;
+		}
+
+		@Override
+		public String get(String key) {
+			return _map.get(key);
+		}
+
+		@Override
+		public boolean put(String key, String value) {
+			_map.put(key, value);
+			return true;
+		}
+
+		@Override
+		public boolean remove(String key) {
+			_map.remove(key);
+			return true;
+		}
+
+		@Override
+		public boolean contains(String key) {
+			return _map.containsKey(key);
+		}
+
+		@Override
+		public boolean clear() {
+			_map.clear();
+			return true;
+		}
+	}
+
 	private final Context _appContext;
-	private final SecretKey _injectedKey;
-	private final Map<String, String> _injectedBackingStore;
+	private final KeyProvider _injectedKeyProvider;
+	private final BackingStore _injectedBackingStore;
 	private final SecureRandom _secureRandom = new SecureRandom();
 
 	SftpCredentialStore(Context appContext) {
 		_appContext = appContext != null ? appContext.getApplicationContext() : null;
-		_injectedKey = null;
+		_injectedKeyProvider = null;
 		_injectedBackingStore = null;
 	}
 
 	/** Package-private constructor for pure-JVM unit testing without Android Keystore/SharedPreferences. */
 	SftpCredentialStore(SecretKey testKey, Map<String, String> backingStore) {
+		this(() -> testKey, new MapBackingStore(backingStore));
+	}
+
+	/** Package-private constructor for testing Keystore and backing-store failure modes on the JVM. */
+	SftpCredentialStore(KeyProvider keyProvider, BackingStore backingStore) {
 		_appContext = null;
-		_injectedKey = testKey;
+		_injectedKeyProvider = keyProvider;
 		_injectedBackingStore = backingStore;
 	}
 
-	void savePassword(String host, int port, String username, String password) {
+	boolean savePassword(String host, int port, String username, String password) {
 		if (password == null || password.isEmpty()) {
-			return;
+			return false;
 		}
 		String slot = passwordSlotKey(host, port, username);
 		if (slot == null) {
-			return;
+			return false;
 		}
-		encryptAndStore(slot, password);
+		return encryptAndStore(slot, password);
 	}
 
 	String loadPassword(String host, int port, String username) {
@@ -101,15 +160,23 @@ final class SftpCredentialStore {
 		return loadAndDecrypt(slot);
 	}
 
-	void savePassphrase(String host, int port, String username, String keyName, String passphrase) {
+	boolean deletePassword(String host, int port, String username) {
+		String slot = passwordSlotKey(host, port, username);
+		if (slot == null) {
+			return true;
+		}
+		return removeRaw(slot);
+	}
+
+	boolean savePassphrase(String host, int port, String username, String keyName, String passphrase) {
 		if (passphrase == null || passphrase.isEmpty() || SftpStorage.isVaultKeyName(keyName)) {
-			return;
+			return false;
 		}
 		String slot = passphraseSlotKey(host, port, username, keyName);
 		if (slot == null) {
-			return;
+			return false;
 		}
-		encryptAndStore(slot, passphrase);
+		return encryptAndStore(slot, passphrase);
 	}
 
 	String loadPassphrase(String host, int port, String username, String keyName) {
@@ -123,11 +190,106 @@ final class SftpCredentialStore {
 		return loadAndDecrypt(slot);
 	}
 
+	boolean deletePassphrase(String host, int port, String username, String keyName) {
+		if (SftpStorage.isVaultKeyName(keyName)) {
+			return true;
+		}
+		String slot = passphraseSlotKey(host, port, username, keyName);
+		if (slot == null) {
+			return true;
+		}
+		return removeRaw(slot);
+	}
+
 	/**
-	 * Parses a potentially legacy {@code sftp://} URI, saves any inline password or non-vault
-	 * {@code phrase} query option into encrypted storage, and returns the credential-free URI.
+	 * Deletes stored password/passphrase slots associated with {@code removedUri} when no entry
+	 * in {@code remainingUris} still references the same credential slot.
 	 */
-	String externalizeSecretsFromUri(String sftpUri) throws UnsupportedEncodingException {
+	void pruneUnusedCredentialsForUri(String removedUri, String[] remainingUris) {
+		if (removedUri == null
+				|| !removedUri.regionMatches(true, 0, SftpUriCodec.SCHEME_PREFIX, 0, SftpUriCodec.SCHEME_PREFIX.length())) {
+			return;
+		}
+
+		final SftpUriCodec.ParsedUri removed;
+		try {
+			removed = SftpUriCodec.parse(removedUri);
+		} catch (Exception e) {
+			return;
+		}
+
+		String removedKeyName = removed.options.get(SftpStorage.SFTP_KEYNAME_OPTION_NAME);
+		boolean removedHasKey = removedKeyName != null && !removedKeyName.isBlank();
+		boolean removedIsVaultKey = SftpStorage.isVaultKeyName(removedKeyName);
+
+		String removedPwdSlot = passwordSlotKey(removed.host, removed.port, removed.username);
+		String removedPhraseSlot = (removedHasKey && !removedIsVaultKey)
+				? passphraseSlotKey(removed.host, removed.port, removed.username, removedKeyName)
+				: null;
+
+		boolean pwdStillReferenced = false;
+		boolean phraseStillReferenced = false;
+
+		if (remainingUris != null) {
+			for (String candidateUri : remainingUris) {
+				if (candidateUri == null
+						|| !candidateUri.regionMatches(true, 0, SftpUriCodec.SCHEME_PREFIX, 0, SftpUriCodec.SCHEME_PREFIX.length())) {
+					continue;
+				}
+				final SftpUriCodec.ParsedUri candidate;
+				try {
+					candidate = SftpUriCodec.parse(candidateUri);
+				} catch (Exception e) {
+					continue;
+				}
+
+				String candidateKeyName = candidate.options.get(SftpStorage.SFTP_KEYNAME_OPTION_NAME);
+				boolean candidateHasKey = candidateKeyName != null && !candidateKeyName.isBlank();
+				boolean candidateIsVaultKey = SftpStorage.isVaultKeyName(candidateKeyName);
+
+				if (removedPwdSlot != null && !candidateHasKey) {
+					String candidatePwdSlot = passwordSlotKey(candidate.host, candidate.port, candidate.username);
+					if (removedPwdSlot.equals(candidatePwdSlot)) {
+						pwdStillReferenced = true;
+					}
+				}
+				if (removedPhraseSlot != null && candidateHasKey && !candidateIsVaultKey) {
+					String candidatePhraseSlot = passphraseSlotKey(
+							candidate.host, candidate.port, candidate.username, candidateKeyName);
+					if (removedPhraseSlot.equals(candidatePhraseSlot)) {
+						phraseStillReferenced = true;
+					}
+				}
+			}
+		}
+
+		if (removedPwdSlot != null && !pwdStillReferenced) {
+			removeRaw(removedPwdSlot);
+		}
+		if (removedPhraseSlot != null && !phraseStillReferenced) {
+			removeRaw(removedPhraseSlot);
+		}
+	}
+
+	boolean clearAll() {
+		if (_injectedBackingStore != null) {
+			return _injectedBackingStore.clear();
+		}
+		if (_appContext == null) {
+			return false;
+		}
+		SharedPreferences prefs = _appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+		return prefs != null && prefs.edit().clear().commit();
+	}
+
+	/**
+	 * Parses a potentially legacy {@code sftp://} URI, saves and verifies any inline password or
+	 * non-vault {@code phrase} query option into encrypted storage, and returns the credential-free URI.
+	 *
+	 * @throws SftpCredentialStoreException if encrypting, committing, or verifying any secret fails
+	 *                                        (so callers retain the original URI and retry later).
+	 */
+	String externalizeSecretsFromUri(String sftpUri) throws IOException {
 		if (sftpUri == null || sftpUri.isEmpty()) {
 			return sftpUri;
 		}
@@ -138,19 +300,25 @@ final class SftpCredentialStore {
 		SftpUriCodec.ParsedUri parsed = SftpUriCodec.parse(sftpUri);
 		boolean changed = false;
 
+		Map<String, String> cleanOptions = new HashMap<>(parsed.options);
+		String keyName = cleanOptions.get(SftpStorage.SFTP_KEYNAME_OPTION_NAME);
+		boolean isVaultKey = SftpStorage.isVaultKeyName(keyName);
+
 		if (parsed.password != null && !parsed.password.isEmpty()) {
-			savePassword(parsed.host, parsed.port, parsed.username, parsed.password);
+			if (!isVaultKey && !savePassword(parsed.host, parsed.port, parsed.username, parsed.password)) {
+				throw new SftpCredentialStoreException("Failed to store SFTP password in encrypted credential store.");
+			}
 			changed = true;
 		} else if (parsed.password != null) {
 			changed = true;
 		}
 
-		Map<String, String> cleanOptions = new HashMap<>(parsed.options);
-		String keyName = cleanOptions.get(SftpStorage.SFTP_KEYNAME_OPTION_NAME);
 		if (cleanOptions.containsKey(SftpStorage.SFTP_KEYPASSPHRASE_OPTION_NAME)) {
 			String phrase = cleanOptions.remove(SftpStorage.SFTP_KEYPASSPHRASE_OPTION_NAME);
-			if (phrase != null && !phrase.isEmpty() && !SftpStorage.isVaultKeyName(keyName)) {
-				savePassphrase(parsed.host, parsed.port, parsed.username, keyName, phrase);
+			if (phrase != null && !phrase.isEmpty() && !isVaultKey) {
+				if (!savePassphrase(parsed.host, parsed.port, parsed.username, keyName, phrase)) {
+					throw new SftpCredentialStoreException("Failed to store SFTP key passphrase in encrypted credential store.");
+				}
 			}
 			changed = true;
 		}
@@ -163,15 +331,15 @@ final class SftpCredentialStore {
 				parsed.host, parsed.port, parsed.localPath, parsed.username, null, cleanOptions);
 	}
 
-	private void encryptAndStore(String slotKey, String secret) {
+	private boolean encryptAndStore(String slotKey, String secret) {
 		try {
 			SecretKey key = getOrCreateSecretKey();
 			if (key == null) {
-				return;
+				return false;
 			}
 			Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
 			final byte[] iv;
-			if (_injectedKey == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+			if (_injectedKeyProvider == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
 				// Android Keystore requires provider-generated randomized IVs for GCM encryption.
 				cipher.init(Cipher.ENCRYPT_MODE, key);
 				iv = cipher.getIV();
@@ -179,6 +347,10 @@ final class SftpCredentialStore {
 				iv = new byte[GCM_IV_LENGTH_BYTES];
 				_secureRandom.nextBytes(iv);
 				cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
+			}
+			if (iv == null || iv.length != GCM_IV_LENGTH_BYTES) {
+				logWarn("SftpCredentialStore: unexpected GCM IV length.");
+				return false;
 			}
 
 			byte[] aad = slotKey.getBytes(StandardCharsets.UTF_8);
@@ -195,9 +367,43 @@ final class SftpCredentialStore {
 			System.arraycopy(iv, 0, combined, 0, iv.length);
 			System.arraycopy(ciphertext, 0, combined, iv.length, ciphertext.length);
 			String encoded = VERSION_PREFIX + encodeBase64(combined);
-			putRaw(slotKey, encoded);
+
+			String previousRaw = getRaw(slotKey);
+			if (!putRaw(slotKey, encoded)) {
+				logWarn("SftpCredentialStore: backing store rejected credential commit.");
+				return false;
+			}
+
+			// Read-back verification ensures the persisted ciphertext decrypts cleanly before any
+			// caller strips or discards the plaintext secret.
+			String verified = loadAndDecrypt(slotKey);
+			if (!constantTimeEquals(secret, verified)) {
+				logWarn("SftpCredentialStore: credential read-back verification failed.");
+				if (previousRaw != null) {
+					putRaw(slotKey, previousRaw);
+				} else {
+					removeRaw(slotKey);
+				}
+				return false;
+			}
+			return true;
 		} catch (Exception e) {
 			logWarn("SftpCredentialStore: failed to store encrypted SFTP credential: " + e.getClass().getSimpleName());
+			return false;
+		}
+	}
+
+	private static boolean constantTimeEquals(String expected, String actual) {
+		if (expected == null || actual == null) {
+			return false;
+		}
+		byte[] expectedBytes = expected.getBytes(StandardCharsets.UTF_8);
+		byte[] actualBytes = actual.getBytes(StandardCharsets.UTF_8);
+		try {
+			return MessageDigest.isEqual(expectedBytes, actualBytes);
+		} finally {
+			Arrays.fill(expectedBytes, (byte) 0);
+			Arrays.fill(actualBytes, (byte) 0);
 		}
 	}
 
@@ -235,18 +441,35 @@ final class SftpCredentialStore {
 		}
 	}
 
-	private void putRaw(String key, String value) {
+	private boolean putRaw(String key, String value) {
 		if (_injectedBackingStore != null) {
-			_injectedBackingStore.put(key, value);
-			return;
+			return _injectedBackingStore.put(key, value);
 		}
 		if (_appContext == null) {
-			return;
+			return false;
 		}
 		SharedPreferences prefs = _appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-		if (prefs != null) {
-			prefs.edit().putString(key, value).commit();
+		return prefs != null && prefs.edit().putString(key, value).commit();
+	}
+
+	private boolean removeRaw(String key) {
+		if (_injectedBackingStore != null) {
+			if (!_injectedBackingStore.contains(key)) {
+				return true;
+			}
+			return _injectedBackingStore.remove(key);
 		}
+		if (_appContext == null) {
+			return false;
+		}
+		SharedPreferences prefs = _appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+		if (prefs == null) {
+			return false;
+		}
+		if (!prefs.contains(key)) {
+			return true;
+		}
+		return prefs.edit().remove(key).commit();
 	}
 
 	private String getRaw(String key) {
@@ -261,8 +484,8 @@ final class SftpCredentialStore {
 	}
 
 	private synchronized SecretKey getOrCreateSecretKey() throws GeneralSecurityException {
-		if (_injectedKey != null) {
-			return _injectedKey;
+		if (_injectedKeyProvider != null) {
+			return _injectedKeyProvider.getOrCreateKey();
 		}
 		if (_appContext == null) {
 			return null;
@@ -308,7 +531,7 @@ final class SftpCredentialStore {
 			byte[] raw = new byte[32];
 			try {
 				_secureRandom.nextBytes(raw);
-				try (FileOutputStream fos = new FileOutputStream(keyFile)) {
+				try (FileOutputStream fos = _appContext.openFileOutput(LEGACY_KEY_FILENAME, Context.MODE_PRIVATE)) {
 					fos.write(raw);
 				}
 				keyFile.setReadable(false, false);
@@ -354,21 +577,21 @@ final class SftpCredentialStore {
 	}
 
 	private void logWarn(String message) {
-		if (_injectedBackingStore != null) {
+		if (_injectedBackingStore != null || _injectedKeyProvider != null) {
 			return;
 		}
 		Log.w(TAG, message);
 	}
 
 	private String encodeBase64(byte[] data) {
-		if (_injectedBackingStore != null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+		if (_injectedBackingStore != null || _injectedKeyProvider != null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 			return Base64.getEncoder().encodeToString(data);
 		}
 		return android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP);
 	}
 
 	private byte[] decodeBase64(String encoded) {
-		if (_injectedBackingStore != null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+		if (_injectedBackingStore != null || _injectedKeyProvider != null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 			return Base64.getDecoder().decode(encoded);
 		}
 		return android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP);

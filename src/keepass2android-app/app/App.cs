@@ -1517,6 +1517,8 @@ namespace keepass2android
 #endif
     }
 
+    internal const string BiometricResetAfterSftpMigrationPrefSuffix = "biometric_reset_after_sftp_migration";
+
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
     private const string SftpPrefsName = "sftp_storage";
     private const string SftpUriMigratedKey = "sftp_uri_localpath_migrated_v1";
@@ -1543,7 +1545,7 @@ namespace keepass2android
 
         if (needLocalPathMigration)
         {
-          FileDbHelper.MigrateStoredPaths(
+          bool localPathCompleted = FileDbHelper.MigrateStoredPaths(
               SftpUriMigratedKey,
               path => Keepass2android.Javafilestorage.SftpStorage.MigrateLegacyUri(path),
               (oldPath, newPath) =>
@@ -1553,13 +1555,14 @@ namespace keepass2android
                   MigratePerIocPrefs(defaultPrefs, oldPath, newPath);
               });
 
-          sftpPrefs.Edit().PutBoolean(SftpUriMigratedKey, true).Commit();
+          if (localPathCompleted)
+            sftpPrefs.Edit().PutBoolean(SftpUriMigratedKey, true).Commit();
         }
 
         if (needCredentialMigration)
         {
           var sftpStorage = new Keepass2android.Javafilestorage.SftpStorage(ctx.ApplicationContext ?? ctx);
-          FileDbHelper.MigrateStoredPaths(
+          bool credentialsCompleted = FileDbHelper.MigrateStoredPaths(
               SftpCredentialsMigratedKey,
               path => sftpStorage.ExternalizeSecretsFromUri(path),
               (oldPath, newPath) =>
@@ -1567,9 +1570,11 @@ namespace keepass2android
                 CachingFileStorage.MigrateCacheFilesForPathChange(cacheDir, legacyCacheDir, oldPath, newPath);
                 if (defaultPrefs != null)
                   MigratePerIocPrefs(defaultPrefs, oldPath, newPath);
-              });
+              },
+              failRetryableOnIOException: true);
 
-          sftpPrefs.Edit().PutBoolean(SftpCredentialsMigratedKey, true).Commit();
+          if (credentialsCompleted)
+            sftpPrefs.Edit().PutBoolean(SftpCredentialsMigratedKey, true).Commit();
         }
       }
       catch (Exception ex)
@@ -1594,6 +1599,44 @@ namespace keepass2android
           edit.Remove(oldKey);
         }
       }
+
+      // Biometric unlock preferences and AndroidKeyStore aliases are keyed by a hash of the IOC path.
+      // Clear stale ciphertext/IV/mode under the old path and record a one-time notice for the user.
+      string oldFpKey = Database.GetFingerprintPrefKey(oldIoc);
+      string newFpKey = Database.GetFingerprintPrefKey(newIoc);
+      if (!string.Equals(oldFpKey, newFpKey, StringComparison.Ordinal))
+      {
+        string oldFpModeKey = Database.GetFingerprintModePrefKey(oldIoc);
+        string oldFpIvKey = oldFpKey + "_iv";
+        if (prefs.Contains(oldFpKey) || prefs.Contains(oldFpModeKey) || prefs.Contains(oldFpIvKey))
+        {
+          bool wasEnabled = Enum.TryParse(prefs.GetString(oldFpModeKey, ""), out FingerprintUnlockMode oldMode)
+              && (oldMode == FingerprintUnlockMode.FullUnlock || oldMode == FingerprintUnlockMode.QuickUnlock);
+
+          edit ??= prefs.Edit();
+          edit.Remove(oldFpKey);
+          edit.Remove(oldFpModeKey);
+          edit.Remove(oldFpIvKey);
+          if (wasEnabled)
+          {
+            edit.PutBoolean(IoUtil.GetIocPrefKey(newIoc, BiometricResetAfterSftpMigrationPrefSuffix), true);
+          }
+
+          try
+          {
+            var ks = Java.Security.KeyStore.GetInstance("AndroidKeyStore");
+            ks.Load(null);
+            string oldAlias = "keepass2android." + oldFpKey;
+            if (ks.ContainsAlias(oldAlias))
+              ks.DeleteEntry(oldAlias);
+          }
+          catch (Exception ex)
+          {
+            Kp2aLog.Log("Could not delete migrated biometric keystore alias: " + ex.Message);
+          }
+        }
+      }
+
       edit?.Commit();
     }
 #endif

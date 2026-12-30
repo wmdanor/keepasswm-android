@@ -332,8 +332,17 @@ namespace keepass2android
         return;
       }
 
+      string oldNormalized = FileDbHelper.NormalizeStoredPath(filename);
+      string newNormalized = FileDbHelper.NormalizeStoredPath(newConnectionInfo.Path);
       _dbHelper.CreateFile(newConnectionInfo, _dbHelper.GetKeyFileForFile(filename), false);
-      _dbHelper.DeleteFile(filename);
+      if (!string.Equals(oldNormalized, newNormalized, StringComparison.Ordinal))
+      {
+        _dbHelper.DeleteFile(filename);
+      }
+      else if (!string.Equals(filename, oldNormalized, StringComparison.Ordinal))
+      {
+        _dbHelper.DeleteExactRawFilename(filename);
+      }
 
       LaunchPasswordActivityForIoc(newConnectionInfo);
 

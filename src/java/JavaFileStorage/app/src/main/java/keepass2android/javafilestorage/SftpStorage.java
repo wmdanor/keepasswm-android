@@ -199,6 +199,13 @@ public class SftpStorage extends JavaFileStorageBase {
 		_credentialStore = new SftpCredentialStore(appContext);
 	}
 
+	/** Package-private constructor for pure-JVM unit tests exercising credential store behavior. */
+	SftpStorage(SftpCredentialStore credentialStore) {
+		_appContext = null;
+		_keyUtils = null;
+		_credentialStore = credentialStore;
+	}
+
 	private static final String SFTP_PROTOCOL_ID = "sftp";
 
 	@Override
@@ -302,9 +309,9 @@ public class SftpStorage extends JavaFileStorageBase {
 			c.mkdir(newPath);
 			tryDisconnect(c);
 
-			return buildFullPath(cInfo.host, cInfo.port, newPath,
-					cInfo.username, cInfo.password, cInfo.connectTimeoutSec,
-					cInfo.keyName, cInfo.keyPassphrase,
+			return buildUriOnly(cInfo.host, cInfo.port, newPath,
+					cInfo.username, cInfo.connectTimeoutSec,
+					cInfo.keyName,
 					cInfo.configOpts.get(SSH_CFG_KEX),
 					cInfo.configOpts.get(SSH_CFG_SERVER_HOST_KEY),
 					cInfo.transport);
@@ -328,16 +335,16 @@ public class SftpStorage extends JavaFileStorageBase {
 	@Override
 	public String createFilePath(final String parentUri, String newFileName)
 			throws Exception {
-		ConnectionInfo cInfo = splitStringToConnectionInfo(parentUri);
+		ConnectionInfo cInfo = parseConnectionInfo(parentUri, false);
 		if (TRANSPORT_KPWM_SYNC_V1.equals(cInfo.transport)) {
 			if (!"/".equals(cInfo.localPath) || newFileName == null || newFileName.indexOf('/') >= 0) {
 				throw new IllegalArgumentException("KeePassWM Sync Server only supports flat vault filenames at root.");
 			}
 		}
 		String newPath = concatPaths(cInfo.localPath, newFileName);
-		return buildFullPath(cInfo.host, cInfo.port, newPath,
-				cInfo.username, cInfo.password, cInfo.connectTimeoutSec,
-				cInfo.keyName, cInfo.keyPassphrase,
+		return buildUriOnly(cInfo.host, cInfo.port, newPath,
+				cInfo.username, cInfo.connectTimeoutSec,
+				cInfo.keyName,
 				cInfo.configOpts.get(SSH_CFG_KEX),
 				cInfo.configOpts.get(SSH_CFG_SERVER_HOST_KEY),
 				cInfo.transport);
@@ -1005,6 +1012,11 @@ public class SftpStorage extends JavaFileStorageBase {
 
 	public ConnectionInfo splitStringToConnectionInfo(String filename)
 			throws UnsupportedEncodingException {
+		return parseConnectionInfo(filename, true);
+	}
+
+	private ConnectionInfo parseConnectionInfo(String filename, boolean loadStoredSecrets)
+			throws UnsupportedEncodingException {
 
 		SftpUriCodec.ParsedUri parsed = SftpUriCodec.parse(filename);
 		ConnectionInfo ci = new ConnectionInfo();
@@ -1036,17 +1048,23 @@ public class SftpStorage extends JavaFileStorageBase {
 
 		// Migrate any legacy inline password/passphrase into Keystore-backed storage,
 		// or resolve stored credentials when the URI is already credential-free.
-		if (_credentialStore != null) {
-			if (ci.password != null && !ci.password.isEmpty()) {
-				_credentialStore.savePassword(ci.host, ci.port, ci.username, ci.password);
-			} else {
-				String storedPassword = _credentialStore.loadPassword(ci.host, ci.port, ci.username);
-				if (storedPassword != null) {
-					ci.password = storedPassword;
+		// Never load a stored password for key-based (custom or vault:) connections.
+		if (loadStoredSecrets && _credentialStore != null) {
+			boolean hasKeyAuth = ci.keyName != null && !ci.keyName.isBlank();
+			boolean isVaultKey = isVaultKeyName(ci.keyName);
+
+			if (!hasKeyAuth) {
+				if (ci.password != null && !ci.password.isEmpty()) {
+					_credentialStore.savePassword(ci.host, ci.port, ci.username, ci.password);
+				} else {
+					String storedPassword = _credentialStore.loadPassword(ci.host, ci.port, ci.username);
+					if (storedPassword != null) {
+						ci.password = storedPassword;
+					}
 				}
 			}
 
-			if (!isVaultKeyName(ci.keyName)) {
+			if (hasKeyAuth && !isVaultKey) {
 				if (ci.keyPassphrase != null && !ci.keyPassphrase.isEmpty()) {
 					_credentialStore.savePassphrase(ci.host, ci.port, ci.username, ci.keyName, ci.keyPassphrase);
 				} else {
@@ -1099,7 +1117,7 @@ public class SftpStorage extends JavaFileStorageBase {
 	public String getDisplayName(String path) {
 		try
 		{
-			ConnectionInfo ci = splitStringToConnectionInfo(path);
+			ConnectionInfo ci = parseConnectionInfo(path, false);
 			StringBuilder dName = new StringBuilder(getProtocolPrefix())
 					.append(ci.username)
 					.append("@")
@@ -1142,12 +1160,28 @@ public class SftpStorage extends JavaFileStorageBase {
 
 	}
 
+	private String buildUriOnly(String host, int port, String localPath,
+								String username, int connectTimeoutSec,
+								String keyName, String kexAlgorithms,
+								String shkAlgorithms, String transport)
+			throws UnsupportedEncodingException {
+		Map<String, String> options = new OptionMapBuilder()
+				.addOption(SFTP_CONNECT_TIMEOUT_OPTION_NAME, connectTimeoutSec, cTimeoutResolver)
+				.addOption(SFTP_KEYNAME_OPTION_NAME, keyName, nonBlankStringResolver)
+				.addOption(SSH_CFG_KEX, kexAlgorithms, nonBlankStringResolver)
+				.addOption(SSH_CFG_SERVER_HOST_KEY, shkAlgorithms, nonBlankStringResolver)
+				.addOption(SFTP_TRANSPORT_OPTION_NAME, transport, nonBlankStringResolver)
+				.build();
+
+		return SftpUriCodec.buildFullPath(host, port, localPath, username, null, options);
+	}
+
 	public String buildFullPath(String host, int port, String localPath,
 										String username, String password,
 										int connectTimeoutSec,
 										String keyName, String keyPassphrase,
 										String kexAlgorithms, String shkAlgorithms)
-			throws UnsupportedEncodingException {
+			throws IOException {
 		return buildFullPath(host, port, localPath, username, password, connectTimeoutSec,
 				keyName, keyPassphrase, kexAlgorithms, shkAlgorithms, null);
 	}
@@ -1159,24 +1193,41 @@ public class SftpStorage extends JavaFileStorageBase {
 										String keyName, String keyPassphrase,
 										String kexAlgorithms, String shkAlgorithms,
 										String transport)
-			throws UnsupportedEncodingException {
+			throws IOException {
 
-		Map<String, String> options = new OptionMapBuilder()
-				.addOption(SFTP_CONNECT_TIMEOUT_OPTION_NAME, connectTimeoutSec, cTimeoutResolver)
-				.addOption(SFTP_KEYNAME_OPTION_NAME, keyName, nonBlankStringResolver)
-				.addOption(SSH_CFG_KEX, kexAlgorithms, nonBlankStringResolver)
-				.addOption(SSH_CFG_SERVER_HOST_KEY, shkAlgorithms, nonBlankStringResolver)
-				.addOption(SFTP_TRANSPORT_OPTION_NAME, transport, nonBlankStringResolver)
-				.build();
-
-		String fullPath = SftpUriCodec.buildFullPath(host, port, localPath, username, null, options);
+		String fullPath = buildUriOnly(host, port, localPath, username,
+				connectTimeoutSec, keyName, kexAlgorithms, shkAlgorithms, transport);
 
 		if (_credentialStore != null) {
-			if (password != null && !password.isEmpty()) {
-				_credentialStore.savePassword(host, port, username, password);
+			boolean hasKeyAuth = keyName != null && !keyName.isBlank();
+			boolean isVaultKey = isVaultKeyName(keyName);
+
+			// Persist any new secrets first so a Keystore/commit failure never deletes prior credentials.
+			if (!hasKeyAuth && password != null && !password.isEmpty()) {
+				if (!_credentialStore.savePassword(host, port, username, password)) {
+					throw new SftpCredentialStoreException(
+							"Failed to store SFTP password securely. Please try again.");
+				}
 			}
-			if (keyPassphrase != null && !keyPassphrase.isEmpty() && !isVaultKeyName(keyName)) {
-				_credentialStore.savePassphrase(host, port, username, keyName, keyPassphrase);
+			if (hasKeyAuth && !isVaultKey && keyPassphrase != null && !keyPassphrase.isEmpty()) {
+				if (!_credentialStore.savePassphrase(host, port, username, keyName, keyPassphrase)) {
+					throw new SftpCredentialStoreException(
+							"Failed to store SFTP key passphrase securely. Please try again.");
+				}
+			}
+
+			// Clear any password/passphrase slot that was intentionally removed or switched to key auth.
+			if (hasKeyAuth || password == null || password.isEmpty()) {
+				if (!_credentialStore.deletePassword(host, port, username)) {
+					throw new SftpCredentialStoreException(
+							"Failed to clear stored SFTP password. Please try again.");
+				}
+			}
+			if (hasKeyAuth && !isVaultKey && (keyPassphrase == null || keyPassphrase.isEmpty())) {
+				if (!_credentialStore.deletePassphrase(host, port, username, keyName)) {
+					throw new SftpCredentialStoreException(
+							"Failed to clear stored SFTP key passphrase. Please try again.");
+				}
 			}
 		}
 
@@ -1189,14 +1240,28 @@ public class SftpStorage extends JavaFileStorageBase {
 	}
 
 	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
-	public String externalizeSecretsFromUri(String uri) throws UnsupportedEncodingException {
+	public String externalizeSecretsFromUri(String uri) throws IOException {
 		return _credentialStore != null ? _credentialStore.externalizeSecretsFromUri(uri) : uri;
 	}
 
 	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
-	public String migrateLegacyUriAndExternalizeSecrets(String legacyUri) throws UnsupportedEncodingException {
+	public String migrateLegacyUriAndExternalizeSecrets(String legacyUri) throws IOException {
 		String normalized = SftpUriCodec.migrateLegacyUri(legacyUri);
 		return externalizeSecretsFromUri(normalized);
+	}
+
+	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
+	public void pruneUnusedCredentialsForUri(String removedUri, String[] remainingUris) {
+		if (_credentialStore != null) {
+			_credentialStore.pruneUnusedCredentialsForUri(removedUri, remainingUris);
+		}
+	}
+
+	@SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
+	public void clearAllStoredCredentials() {
+		if (_credentialStore != null) {
+			_credentialStore.clearAll();
+		}
 	}
 
 	private void appendOptions(StringBuilder uri, Map<String, String> opts)
