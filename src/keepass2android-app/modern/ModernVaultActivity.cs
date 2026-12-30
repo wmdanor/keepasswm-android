@@ -3496,6 +3496,7 @@ namespace keepass2android.modern
           {
             if (!CanActOnDialogDb())
               return;
+            _syncPushController.ClearPendingDeferredPush();
             App.Kp2a.CancelBackgroundOperations();
             ModernSyncStatusTracker.ReportSyncCanceled(db);
             UpdateSyncIndicator(animateTransitions: false);

@@ -159,20 +159,17 @@ namespace keepass2android.modern
     {
       public ActivePushContext(
           LifecycleAwareActivity activity,
-          Database db,
           IOConnectionInfo ioc,
           Func<bool> isActivityResumed,
           Func<bool> isNetworkAllowed)
       {
         Activity = activity;
-        Db = db;
         Ioc = ioc;
         IsActivityResumed = isActivityResumed;
         IsNetworkAllowed = isNetworkAllowed;
       }
 
       public LifecycleAwareActivity Activity { get; }
-      public Database Db { get; }
       public IOConnectionInfo Ioc { get; }
       public Func<bool> IsActivityResumed { get; }
       public Func<bool> IsNetworkAllowed { get; }
@@ -190,6 +187,17 @@ namespace keepass2android.modern
       }
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
       ModernSyncStatusTracker.StatusChanged += OnSyncStatusChanged;
+#endif
+    }
+
+    /// <summary>
+    /// Clears any deferred remote change notification remembered during an in-flight sync
+    /// (for example when the user explicitly taps Cancel).
+    /// </summary>
+    public void ClearPendingDeferredPush()
+    {
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      _deferredStat.Clear();
 #endif
     }
 
@@ -223,7 +231,7 @@ namespace keepass2android.modern
           return;
         if (_cts != null && !_cts.IsCancellationRequested && string.Equals(_activePath, targetPath, StringComparison.Ordinal))
         {
-          _activeContext = new ActivePushContext(activity, db, iocSnapshot, isActivityResumed, isNetworkAllowed);
+          _activeContext = new ActivePushContext(activity, iocSnapshot, isActivityResumed, isNetworkAllowed);
           return;
         }
 
@@ -231,12 +239,12 @@ namespace keepass2android.modern
         newCts = new CancellationTokenSource();
         _cts = newCts;
         _activePath = targetPath;
-        _activeContext = new ActivePushContext(activity, db, iocSnapshot, isActivityResumed, isNetworkAllowed);
+        _activeContext = new ActivePushContext(activity, iocSnapshot, isActivityResumed, isNetworkAllowed);
       }
 
       DispatchTeardownOffUiThread(prevCts, prevHandle);
 
-      _ = Task.Run(() => RunPushLoopAsync(activity, db, iocSnapshot, isActivityResumed, isNetworkAllowed, newCts));
+      _ = Task.Run(() => RunPushLoopAsync(activity, iocSnapshot, isActivityResumed, isNetworkAllowed, newCts));
 #else
       Stop();
 #endif
@@ -341,7 +349,6 @@ namespace keepass2android.modern
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
     private async Task RunPushLoopAsync(
         LifecycleAwareActivity activity,
-        Database db,
         IOConnectionInfo ioc,
         Func<bool> isActivityResumed,
         Func<bool> isNetworkAllowed,
@@ -357,7 +364,7 @@ namespace keepass2android.modern
 
         while (!ct.IsCancellationRequested)
         {
-          if (!IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
+          if (!TryGetEligibleLiveDb(ioc, isActivityResumed, isNetworkAllowed, out _))
             break;
 
           SftpFileStorage? sftpStorage = App.Kp2a.FileStorages.OfType<SftpFileStorage>().FirstOrDefault();
@@ -377,7 +384,7 @@ namespace keepass2android.modern
             if (!handle.TryAttachSession(session))
               break;
 
-            if (ct.IsCancellationRequested || !IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
+            if (ct.IsCancellationRequested || !TryGetEligibleLiveDb(ioc, isActivityResumed, isNetworkAllowed, out _))
             {
               handle.AbortOffThread();
               break;
@@ -400,13 +407,13 @@ namespace keepass2android.modern
                 onInitialStat: stat =>
                 {
                   backoffAttempt = 0;
-                  HandleRemoteStat(activity, db, ioc, stat, isInitialStat: true, isActivityResumed, isNetworkAllowed);
+                  HandleRemoteStat(activity, ioc, stat, isInitialStat: true, isActivityResumed, isNetworkAllowed);
                   return Task.CompletedTask;
                 },
                 onChanged: stat =>
                 {
                   backoffAttempt = 0;
-                  HandleRemoteStat(activity, db, ioc, stat, isInitialStat: false, isActivityResumed, isNetworkAllowed);
+                  HandleRemoteStat(activity, ioc, stat, isInitialStat: false, isActivityResumed, isNetworkAllowed);
                   return Task.CompletedTask;
                 },
                 onHeartbeat: () =>
@@ -423,7 +430,7 @@ namespace keepass2android.modern
           }
           catch (Exception ex)
           {
-            if (ct.IsCancellationRequested || !IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
+            if (ct.IsCancellationRequested || !TryGetEligibleLiveDb(ioc, isActivityResumed, isNetworkAllowed, out _))
               break;
 
             Kp2aLog.Log($"kpwm-sync-v1 push stream stopped: {ex.GetType().Name}");
@@ -483,23 +490,26 @@ namespace keepass2android.modern
 
     private void HandleRemoteStat(
         LifecycleAwareActivity activity,
-        Database db,
         IOConnectionInfo ioc,
         SyncVaultStat stat,
         bool isInitialStat,
         Func<bool> isActivityResumed,
         Func<bool> isNetworkAllowed)
     {
-      if (!IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
+      if (!TryGetEligibleLiveDb(ioc, isActivityResumed, isNetworkAllowed, out Database? liveDb) || liveDb == null)
         return;
 
-      if (ModernSyncStatusTracker.IsSyncing(db))
+      if (ModernSyncStatusTracker.IsSyncing(liveDb))
       {
         _deferredStat.RecordIgnoredWhileSyncing(stat.Exists, stat.Sha256HexUpper, isInitialStat);
         // Re-check after recording so a sync finishing in the narrow window before recording
         // cannot strand the deferred event.
-        if (!ModernSyncStatusTracker.IsSyncing(db))
+        if (TryGetEligibleLiveDb(ioc, isActivityResumed, isNetworkAllowed, out Database? postRecordDb)
+            && postRecordDb != null
+            && !ModernSyncStatusTracker.IsSyncing(postRecordDb))
+        {
           TryDrainDeferredStat();
+        }
         return;
       }
 
@@ -517,7 +527,6 @@ namespace keepass2android.modern
           _deferredStat.Clear();
           TriggerForegroundSync(
               activity,
-              db,
               ioc,
               isActivityResumed,
               isNetworkAllowed,
@@ -536,7 +545,6 @@ namespace keepass2android.modern
             observedServerChanged: true);
         TriggerForegroundSync(
             activity,
-            db,
             ioc,
             isActivityResumed,
             isNetworkAllowed,
@@ -562,16 +570,16 @@ namespace keepass2android.modern
       if (ctx == null)
         return;
 
-      if (!IsStillEligible(ctx.Db, ctx.Ioc, ctx.IsActivityResumed, ctx.IsNetworkAllowed))
+      if (!TryGetEligibleLiveDb(ctx.Ioc, ctx.IsActivityResumed, ctx.IsNetworkAllowed, out Database? liveDb) || liveDb == null)
       {
         _deferredStat.Clear();
         return;
       }
 
-      if (ModernSyncStatusTracker.IsSyncing(ctx.Db))
+      if (ModernSyncStatusTracker.IsSyncing(liveDb))
         return;
 
-      SyncErrorKind lastError = ModernSyncStatusTracker.GetRecordedErrorKind(ctx.Db);
+      SyncErrorKind lastError = ModernSyncStatusTracker.GetRecordedErrorKind(liveDb);
       if (lastError == SyncErrorKind.SignInRefused || lastError == SyncErrorKind.ServerFileMissing)
       {
         _deferredStat.Clear();
@@ -591,12 +599,11 @@ namespace keepass2android.modern
             observedServerChanged: true);
       }
 
-      TriggerForegroundSync(ctx.Activity, ctx.Db, ctx.Ioc, ctx.IsActivityResumed, ctx.IsNetworkAllowed, pending);
+      TriggerForegroundSync(ctx.Activity, ctx.Ioc, ctx.IsActivityResumed, ctx.IsNetworkAllowed, pending);
     }
 
     private void TriggerForegroundSync(
         LifecycleAwareActivity activity,
-        Database db,
         IOConnectionInfo ioc,
         Func<bool> isActivityResumed,
         Func<bool> isNetworkAllowed,
@@ -606,19 +613,23 @@ namespace keepass2android.modern
       {
         try
         {
-          if (!IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
-            return;
           if (activity.IsFinishing || activity.IsDestroyed)
             return;
-          if (ModernSyncStatusTracker.IsSyncing(db))
+          if (!TryGetEligibleLiveDb(ioc, isActivityResumed, isNetworkAllowed, out Database? liveDb) || liveDb == null)
+            return;
+          if (ModernSyncStatusTracker.IsSyncing(liveDb))
           {
             _deferredStat.RecordIgnoredWhileSyncing(observedStat.Exists, observedStat.Sha256Hex, isInitialStat: false);
-            if (!ModernSyncStatusTracker.IsSyncing(db))
+            if (TryGetEligibleLiveDb(ioc, isActivityResumed, isNetworkAllowed, out Database? postRecordDb)
+                && postRecordDb != null
+                && !ModernSyncStatusTracker.IsSyncing(postRecordDb))
+            {
               TryDrainDeferredStat();
+            }
             return;
           }
 
-          new SyncUtil(activity).StartSynchronizeDatabase(db, forceSynchronization: false);
+          new SyncUtil(activity).StartSynchronizeDatabase(liveDb, forceSynchronization: false);
         }
         catch (Exception ex)
         {
@@ -643,20 +654,33 @@ namespace keepass2android.modern
       return null;
     }
 
-    private static bool IsStillEligible(
-        Database db,
+    private static bool TryGetEligibleLiveDb(
         IOConnectionInfo ioc,
         Func<bool> isActivityResumed,
-        Func<bool> isNetworkAllowed)
+        Func<bool> isNetworkAllowed,
+        out Database? liveDb)
     {
-      return App.Kp2a.DatabaseIsUnlocked
-          && !App.Kp2a.QuickLocked
-          && !App.Kp2a.OfflineMode
-          && App.Kp2a.CurrentDb != null
-          && App.Kp2a.CurrentDb.Ioc != null
-          && App.Kp2a.CurrentDb.Ioc.IsSameFileAs(ioc)
-          && isActivityResumed()
-          && isNetworkAllowed();
+      liveDb = null;
+      if (!App.Kp2a.DatabaseIsUnlocked
+          || App.Kp2a.QuickLocked
+          || App.Kp2a.OfflineMode
+          || !isActivityResumed()
+          || !isNetworkAllowed())
+      {
+        return false;
+      }
+
+      Database? current = App.Kp2a.CurrentDb;
+      if (current == null
+          || current.Ioc == null
+          || !current.Ioc.IsSameFileAs(ioc)
+          || !App.Kp2a.OpenDatabases.Contains(current))
+      {
+        return false;
+      }
+
+      liveDb = current;
+      return true;
     }
 
     private bool TrySetActiveHandleIfCurrent(

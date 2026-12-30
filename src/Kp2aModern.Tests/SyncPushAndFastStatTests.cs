@@ -125,6 +125,11 @@ namespace Kp2aModern.Tests
       Assert.True(tracker.TryConsumeFollowUp(hashC, isSyncing: false, out PendingRemoteStat deleted));
       Assert.False(deleted.Exists);
       Assert.Null(deleted.Sha256Hex);
+
+      // Explicit Clear() (e.g. manual user sync Cancel or Stop) suppresses any deferred follow-up.
+      tracker.RecordIgnoredWhileSyncing(remoteExists: true, hashB, isInitialStat: false);
+      tracker.Clear();
+      Assert.False(tracker.TryConsumeFollowUp(hashA, isSyncing: false, out _));
     }
 
     [Fact]
