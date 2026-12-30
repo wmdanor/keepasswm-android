@@ -134,5 +134,107 @@ namespace keepass2android.modern.Core
           baseVersionHash.Trim(),
           StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// Evaluates whether the foreground <c>kpwm-sync-v1</c> push stream is allowed to connect
+    /// and trigger automatic syncs given user preferences and current network state.
+    /// Respects offline mode, the "Synchronize in background" opt-out (matching
+    /// <see cref="AutoSyncTriggerPolicy"/>), active connectivity, and Wi-Fi-only gating.
+    /// </summary>
+    public static bool IsForegroundPushAllowed(
+        bool isOfflineMode,
+        bool syncInBackgroundEnabled,
+        bool hasNetworkConnectivity,
+        bool wifiOnlyEnabled,
+        bool isAllowedNetwork)
+    {
+      if (isOfflineMode || !syncInBackgroundEnabled || !hasNetworkConnectivity)
+        return false;
+
+      if (wifiOnlyEnabled && !isAllowedNetwork)
+        return false;
+
+      return true;
+    }
+  }
+
+  public readonly struct PendingRemoteStat
+  {
+    public PendingRemoteStat(bool exists, string? sha256Hex)
+    {
+      Exists = exists;
+      Sha256Hex = sha256Hex;
+    }
+
+    public bool Exists { get; }
+    public string? Sha256Hex { get; }
+  }
+
+  /// <summary>
+  /// Tracks the latest remote stat notification ignored while a synchronization was already
+  /// in progress, so <see cref="TryConsumeFollowUp"/> can trigger a follow-up sync once the
+  /// active sync ends if the synced baseline still differs from the latest observed server hash.
+  /// </summary>
+  public sealed class DeferredPushStatTracker
+  {
+    private readonly object _lock = new object();
+    private PendingRemoteStat? _pending;
+
+    public void RecordIgnoredWhileSyncing(bool remoteExists, string? remoteSha256Hex, bool isInitialStat)
+    {
+      if (!remoteExists && isInitialStat)
+        return;
+      if (remoteExists && string.IsNullOrWhiteSpace(remoteSha256Hex))
+        return;
+
+      lock (_lock)
+      {
+        _pending = new PendingRemoteStat(remoteExists, remoteSha256Hex?.Trim());
+      }
+    }
+
+    public void Clear()
+    {
+      lock (_lock)
+      {
+        _pending = null;
+      }
+    }
+
+    /// <summary>
+    /// Consumes any deferred remote stat once syncing has ended and returns true if a follow-up
+    /// sync is still needed against <paramref name="currentBaseVersionHash"/>.
+    /// </summary>
+    public bool TryConsumeFollowUp(
+        string? currentBaseVersionHash,
+        bool isSyncing,
+        out PendingRemoteStat pendingStat)
+    {
+      pendingStat = default;
+      if (isSyncing)
+        return false;
+
+      PendingRemoteStat? snapshot;
+      lock (_lock)
+      {
+        snapshot = _pending;
+        _pending = null;
+      }
+
+      if (!snapshot.HasValue)
+        return false;
+
+      bool shouldTrigger = SyncPushBackoffPolicy.ShouldTriggerSyncOnRemoteStat(
+          snapshot.Value.Exists,
+          snapshot.Value.Sha256Hex,
+          currentBaseVersionHash,
+          isSyncing: false);
+
+      if (!shouldTrigger)
+        return false;
+
+      pendingStat = snapshot.Value;
+      return true;
+    }
   }
 }

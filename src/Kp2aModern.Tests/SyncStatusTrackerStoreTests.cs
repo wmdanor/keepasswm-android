@@ -29,6 +29,7 @@ namespace Kp2aModern.Tests
 
       // Vault locks/scrubs while sync is still in flight (then even if user re-unlocks before callback runs).
       store.ScrubSensitiveState();
+      Assert.False(store.IsSyncing(vaultUrl));
 
       bool changed = store.ReportSyncFinished(
           vaultUrl,
@@ -43,7 +44,7 @@ namespace Kp2aModern.Tests
           nowLocal: DateTime.Now,
           nowElapsedMs: 2_000);
 
-      Assert.True(changed); // IsSyncing cleared from true -> false
+      Assert.False(changed); // IsSyncing was already cleared by ScrubSensitiveState
       Assert.False(store.IsSyncing(vaultUrl));
 
       SyncTrackerRecordSnapshot? snap = store.GetRecordSnapshot(vaultUrl);
@@ -214,6 +215,33 @@ namespace Kp2aModern.Tests
       store.SuppressNextResumeAutoSync(dbUrl);
       store.ScrubSensitiveState(dbUrl);
       Assert.False(store.ConsumeSuppressNextResumeAutoSync(dbUrl));
+    }
+
+    [Fact]
+    public void ScrubSensitiveState_And_ReportAllSyncsCanceled_ClearStuckSyncingState()
+    {
+      var store = new SyncStatusTrackerStore();
+      string dbA = "sftp://host/dbA.kdbx";
+      string dbB = "sftp://host/dbB.kdbx";
+
+      // Per-path scrub clears IsSyncing only for the scrubbed database.
+      store.ReportSyncStarted(dbA, 1_000);
+      store.ReportSyncStarted(dbB, 1_000);
+      store.ScrubSensitiveState(dbA);
+      Assert.False(store.IsSyncing(dbA));
+      Assert.True(store.IsSyncing(dbB));
+
+      // ReportAllSyncsCanceled clears any remaining active syncing flags (e.g. OperationRunner.CancelAll).
+      Assert.True(store.ReportAllSyncsCanceled(DateTime.Now));
+      Assert.False(store.IsSyncing(dbB));
+      Assert.False(store.ReportAllSyncsCanceled(DateTime.Now));
+
+      // Global scrub also clears IsSyncing when an interrupted sync never calls ReportSyncFinished.
+      store.ReportSyncStarted(dbA, 2_000);
+      store.ReportSyncStarted(dbB, 2_000);
+      store.ScrubSensitiveState();
+      Assert.False(store.IsSyncing(dbA));
+      Assert.False(store.IsSyncing(dbB));
     }
   }
 }

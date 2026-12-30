@@ -393,7 +393,7 @@ namespace keepass2android.modern
       try
       {
         seedBytes = ReadSeedDatabaseBytes(db);
-        targetStorage.SeedLocalCache(sftpIoc, seedBytes);
+        targetStorage.SeedLocalCacheAsOwnVersion(sftpIoc, seedBytes);
       }
       catch (Exception ex)
       {

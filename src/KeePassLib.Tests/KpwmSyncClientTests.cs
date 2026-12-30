@@ -542,6 +542,63 @@ namespace KeePassLibTests
     }
 
     [Fact]
+    public async Task PutFromStream_StatOkSha256Mismatch_AbortsSessionAndThrowsIntegrityException()
+    {
+      byte[] payload = MakeValidKdbx(128, seed: 0x22);
+      byte[] wrongSha = SHA256.HashData(MakeValidKdbx(128, seed: 0x99));
+
+      using var serverToClient = new MemoryStream();
+      serverToClient.Write(TestServerFrameBuilder.StatOk(1, true, wrongSha, (ulong)payload.Length, 1_770_000_001L));
+      serverToClient.Position = 0;
+
+      using var clientToServer = new MemoryStream();
+      bool aborted = false;
+      using var client = new KpwmSyncClient(serverToClient, clientToServer, onAbortClose: () => aborted = true);
+
+      await Assert.ThrowsAsync<KpwmSyncIntegrityException>(
+          () => client.PutFromStreamAsync("personal.kdbx", new MemoryStream(payload), payload.Length, null));
+      Assert.True(aborted);
+      Assert.True(client.IsSessionAborted);
+    }
+
+    [Fact]
+    public async Task PutFromStream_StatOkSizeOrExistsMismatch_AbortsSessionAndThrowsIntegrityException()
+    {
+      byte[] payload = MakeValidKdbx(128, seed: 0x33);
+      byte[] realSha = SHA256.HashData(payload);
+
+      // Wrong size
+      using (var serverToClient = new MemoryStream())
+      {
+        serverToClient.Write(TestServerFrameBuilder.StatOk(1, true, realSha, (ulong)(payload.Length + 1), 1_770_000_001L));
+        serverToClient.Position = 0;
+        using var clientToServer = new MemoryStream();
+        bool aborted = false;
+        using var client = new KpwmSyncClient(serverToClient, clientToServer, onAbortClose: () => aborted = true);
+
+        await Assert.ThrowsAsync<KpwmSyncIntegrityException>(
+            () => client.PutFromStreamAsync("personal.kdbx", new MemoryStream(payload), payload.Length, null));
+        Assert.True(aborted);
+        Assert.True(client.IsSessionAborted);
+      }
+
+      // exists = false
+      using (var serverToClient = new MemoryStream())
+      {
+        serverToClient.Write(TestServerFrameBuilder.StatOk(1, false));
+        serverToClient.Position = 0;
+        using var clientToServer = new MemoryStream();
+        bool aborted = false;
+        using var client = new KpwmSyncClient(serverToClient, clientToServer, onAbortClose: () => aborted = true);
+
+        await Assert.ThrowsAsync<KpwmSyncIntegrityException>(
+            () => client.PutFromStreamAsync("personal.kdbx", new MemoryStream(payload), payload.Length, null));
+        Assert.True(aborted);
+        Assert.True(client.IsSessionAborted);
+      }
+    }
+
+    [Fact]
     public async Task Subscribe_RejectsChangedEventForDifferentVaultNameAndAborts()
     {
       byte[] sha = SHA256.HashData(MakeValidKdbx(64));

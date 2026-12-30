@@ -704,7 +704,9 @@ namespace KeePassLib.KeepasswmCore
 
       try
       {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         await _output.WriteAsync(encoded.FrameBytes, 0, encoded.FrameBytes.Length, ct).ConfigureAwait(false);
+        hasher.AppendData(buffer, 0, firstRead);
         await _output.WriteAsync(buffer, 0, firstRead, ct).ConfigureAwait(false);
 
         ulong remaining = bodyBytes - (ulong)firstRead;
@@ -719,16 +721,29 @@ namespace KeePassLib.KeepasswmCore
             throw new EndOfStreamException("Source vault stream ended before declared body_bytes.");
           }
 
+          hasher.AppendData(buffer, 0, n);
           await _output.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
           remaining -= (ulong)n;
         }
 
         await _output.FlushAsync(ct).ConfigureAwait(false);
+        byte[] uploadedHash = hasher.GetHashAndReset();
 
         SyncServerMessage msg = await ReadServerMessageAsync(ct).ConfigureAwait(false);
 
         if (msg.Kind == SyncServerMessageKind.StatOk && msg.Id == id && msg.Stat != null)
+        {
+          ReadOnlySpan<byte> serverHash = msg.Stat.Sha256Span;
+          if (!msg.Stat.Exists
+              || msg.Stat.Size != bodyBytes
+              || serverHash.Length != 32
+              || !CryptographicOperations.FixedTimeEquals(uploadedHash, serverHash))
+          {
+            AbortSession();
+            throw new KpwmSyncIntegrityException("Server stat_ok after upload did not match uploaded vault size or SHA-256 digest.");
+          }
           return KpwmSyncPutResult.Replaced(msg.Stat);
+        }
 
         if (msg.Kind == SyncServerMessageKind.Error
             && msg.Id == id

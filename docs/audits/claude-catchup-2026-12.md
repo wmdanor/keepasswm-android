@@ -40,3 +40,15 @@ Perform a full blind code review and security audit of **all** changes in `2652c
 
 - **If any High or Medium issue is found:** post a `## Security Audit` issue comment (`Audit-Role: peer`, `Audit-Status: FAIL`, referencing this PR's exact `head_sha`) with concrete findings (file, line/symbol, severity, and fix guidance) and hand back to Antigravity (`status: peer_done`, `to: antigravity`, label `action-required:antigravity`) so Antigravity fixes them directly in this PR.
 - **If zero High/Medium issues exist:** post a `## Security Audit` issue comment (`Audit-Role: peer`, `Audit-Status: PASS`, referencing this PR's exact `head_sha`) covering the audited commit range, include any worthwhile Low findings with concrete fix guidance, and hand back to Antigravity (`status: peer_done`, `to: antigravity`, label `action-required:antigravity`) so Antigravity can address or reply to them.
+
+## Fixes Applied (Round 2 Remediation)
+
+Following Claude's Round-1 blind review (`FAIL`: 1 Medium, 5 Low), all six findings were remediated in this PR with matching regression tests:
+
+- **M1 (Medium):** Added `CachingFileStorage.SeedLocalCacheAsOwnVersion` (writing `.ownversion` under `CacheLock`, leaving `SeedLocalCache` unchanged for downloads) and switched `ModernSftpVaultBridge.TryBootstrapCurrentDatabaseToSftp` to use it so the first sync against an existing server vault merges instead of dropping phone-only entries (`SafeUploadTests`).
+- **L1 (Low):** Added `DeferredPushStatTracker` in `SyncPushBackoffPolicy.cs` and wired `ModernSyncPushController` to remember the latest ignored remote stat while syncing and trigger a follow-up sync on `ModernSyncStatusTracker.StatusChanged` if the synced baseline still differs (`SyncPushAndFastStatTests`).
+- **L2 (Low):** Reset `IsSyncing` on `SyncStatusTrackerStore.ScrubSensitiveState`, added `ReportAllSyncsCanceled()` called after `OperationRunner.Instance.CancelAll()` in `App.CancelBackgroundOperations()`, and aligned `ModernSyncStatusTracker.IsSyncing` with `GetEffectiveSnapshot` for cached storage (`SyncStatusTrackerStoreTests`).
+- **L3 (Low):** Added `SyncOperationWaiter` + `SshExecCancelToken.isPromptActive()` / `PromptTrackingUserInfo` so `SftpFileStorage.RunSyncOperation` polls `Java.Lang.Thread.Interrupted()` in 100 ms steps and excludes interactive SSH host-key prompt time from the operation timeout (`SyncPushAndFastStatTests`, `SftpUriCodecTest`).
+- **L4 (Low):** Hashed uploaded vault bytes in `KpwmSyncClient.PutFromStreamAsync` using `IncrementalHash` and verified returned `stat_ok` `Exists`, `Size`, and `Sha256` with `CryptographicOperations.FixedTimeEquals`, aborting the session on mismatch (`KpwmSyncClientTests`).
+- **L5 (Low):** Added `SyncPushBackoffPolicy.IsForegroundPushAllowed` and updated `ModernVaultActivity.IsNetworkAllowedForForegroundPush` to respect `App.Kp2a.SyncInBackgroundPreference` (`SyncPushAndFastStatTests`).
+

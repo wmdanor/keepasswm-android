@@ -1499,15 +1499,16 @@ namespace keepass2android.modern
     private bool IsNetworkAllowedForForegroundPush()
     {
 #if !NoNet
-      if (!HasActiveNetworkConnectivity())
-        return false;
-
+      bool hasConnectivity = HasActiveNetworkConnectivity();
+      bool wifiOnly = false;
+      bool isAllowedNetwork = true;
       try
       {
         var prefs = AndroidX.Preference.PreferenceManager.GetDefaultSharedPreferences(this);
-        if (prefs != null && prefs.GetBoolean("BackgroundSyncWifiOnly", false))
+        wifiOnly = prefs != null && prefs.GetBoolean("BackgroundSyncWifiOnly", false);
+        if (wifiOnly && hasConnectivity)
         {
-          return ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) == Permission.Granted
+          isAllowedNetwork = ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) == Permission.Granted
               && NetworkUtils.IsAllowedNetwork(App.Context, SSIDManagerActivity.LoadSSIDS(App.Context));
         }
       }
@@ -1515,7 +1516,13 @@ namespace keepass2android.modern
       {
         return false;
       }
-      return true;
+
+      return SyncPushBackoffPolicy.IsForegroundPushAllowed(
+          isOfflineMode: App.Kp2a.OfflineMode,
+          syncInBackgroundEnabled: App.Kp2a.SyncInBackgroundPreference,
+          hasNetworkConnectivity: hasConnectivity,
+          wifiOnlyEnabled: wifiOnly,
+          isAllowedNetwork: isAllowedNetwork);
 #else
       return false;
 #endif

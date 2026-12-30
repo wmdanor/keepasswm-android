@@ -154,6 +154,32 @@ namespace keepass2android.modern
     }
 
     private PushAttemptHandle? _activeHandle;
+
+    private sealed class ActivePushContext
+    {
+      public ActivePushContext(
+          LifecycleAwareActivity activity,
+          Database db,
+          IOConnectionInfo ioc,
+          Func<bool> isActivityResumed,
+          Func<bool> isNetworkAllowed)
+      {
+        Activity = activity;
+        Db = db;
+        Ioc = ioc;
+        IsActivityResumed = isActivityResumed;
+        IsNetworkAllowed = isNetworkAllowed;
+      }
+
+      public LifecycleAwareActivity Activity { get; }
+      public Database Db { get; }
+      public IOConnectionInfo Ioc { get; }
+      public Func<bool> IsActivityResumed { get; }
+      public Func<bool> IsNetworkAllowed { get; }
+    }
+
+    private readonly DeferredPushStatTracker _deferredStat = new DeferredPushStatTracker();
+    private ActivePushContext? _activeContext;
 #endif
 
     public ModernSyncPushController()
@@ -162,6 +188,9 @@ namespace keepass2android.modern
       {
         ActiveControllers.Add(this);
       }
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      ModernSyncStatusTracker.StatusChanged += OnSyncStatusChanged;
+#endif
     }
 
     public void StartIfEligible(
@@ -184,6 +213,7 @@ namespace keepass2android.modern
       }
 
       string targetPath = db.Ioc.Path;
+      IOConnectionInfo iocSnapshot = db.Ioc.CloneDeep();
       CancellationTokenSource? prevCts = null;
       PushAttemptHandle? prevHandle = null;
       CancellationTokenSource newCts;
@@ -192,17 +222,20 @@ namespace keepass2android.modern
         if (_disposed)
           return;
         if (_cts != null && !_cts.IsCancellationRequested && string.Equals(_activePath, targetPath, StringComparison.Ordinal))
+        {
+          _activeContext = new ActivePushContext(activity, db, iocSnapshot, isActivityResumed, isNetworkAllowed);
           return;
+        }
 
         DetachLocked(out prevCts, out prevHandle);
         newCts = new CancellationTokenSource();
         _cts = newCts;
         _activePath = targetPath;
+        _activeContext = new ActivePushContext(activity, db, iocSnapshot, isActivityResumed, isNetworkAllowed);
       }
 
       DispatchTeardownOffUiThread(prevCts, prevHandle);
 
-      IOConnectionInfo iocSnapshot = db.Ioc.CloneDeep();
       _ = Task.Run(() => RunPushLoopAsync(activity, db, iocSnapshot, isActivityResumed, isNetworkAllowed, newCts));
 #else
       Stop();
@@ -232,6 +265,7 @@ namespace keepass2android.modern
     {
       CancellationTokenSource? cts;
 #if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      ModernSyncStatusTracker.StatusChanged -= OnSyncStatusChanged;
       PushAttemptHandle? handle;
       lock (_gate)
       {
@@ -257,6 +291,8 @@ namespace keepass2android.modern
     private void DetachLocked(out CancellationTokenSource? cts, out PushAttemptHandle? handle)
     {
       _activePath = null;
+      _activeContext = null;
+      _deferredStat.Clear();
       cts = _cts;
       _cts = null;
       handle = _activeHandle;
@@ -457,40 +493,114 @@ namespace keepass2android.modern
       if (!IsStillEligible(db, ioc, isActivityResumed, isNetworkAllowed))
         return;
 
+      if (ModernSyncStatusTracker.IsSyncing(db))
+      {
+        _deferredStat.RecordIgnoredWhileSyncing(stat.Exists, stat.Sha256HexUpper, isInitialStat);
+        // Re-check after recording so a sync finishing in the narrow window before recording
+        // cannot strand the deferred event.
+        if (!ModernSyncStatusTracker.IsSyncing(db))
+          TryDrainDeferredStat();
+        return;
+      }
+
       string? baseVersionHash = TryGetCachedBaseVersionHash(ioc);
-      bool isSyncing = ModernSyncStatusTracker.IsSyncing(db);
       bool shouldTrigger = SyncPushBackoffPolicy.ShouldTriggerSyncOnRemoteStat(
           stat.Exists,
           stat.Sha256HexUpper,
           baseVersionHash,
-          isSyncing);
+          isSyncing: false);
 
       if (!stat.Exists)
       {
         if (!isInitialStat && shouldTrigger)
         {
-          TriggerForegroundSync(activity, db, ioc, isActivityResumed, isNetworkAllowed);
+          _deferredStat.Clear();
+          TriggerForegroundSync(
+              activity,
+              db,
+              ioc,
+              isActivityResumed,
+              isNetworkAllowed,
+              new PendingRemoteStat(exists: false, sha256Hex: null));
         }
         return;
       }
 
       if (shouldTrigger)
       {
+        _deferredStat.Clear();
         ModernSyncStatusTracker.ReportOutOfSync(
             ioc,
             message: null,
             observedServerHash: stat.Sha256HexUpper,
             observedServerChanged: true);
-        TriggerForegroundSync(activity, db, ioc, isActivityResumed, isNetworkAllowed);
+        TriggerForegroundSync(
+            activity,
+            db,
+            ioc,
+            isActivityResumed,
+            isNetworkAllowed,
+            new PendingRemoteStat(exists: true, sha256Hex: stat.Sha256HexUpper));
       }
     }
 
-    private static void TriggerForegroundSync(
+    private void OnSyncStatusChanged(object? sender, EventArgs e)
+    {
+      TryDrainDeferredStat();
+    }
+
+    private void TryDrainDeferredStat()
+    {
+      ActivePushContext? ctx;
+      lock (_gate)
+      {
+        if (_disposed)
+          return;
+        ctx = _activeContext;
+      }
+
+      if (ctx == null)
+        return;
+
+      if (!IsStillEligible(ctx.Db, ctx.Ioc, ctx.IsActivityResumed, ctx.IsNetworkAllowed))
+      {
+        _deferredStat.Clear();
+        return;
+      }
+
+      if (ModernSyncStatusTracker.IsSyncing(ctx.Db))
+        return;
+
+      SyncErrorKind lastError = ModernSyncStatusTracker.GetRecordedErrorKind(ctx.Db);
+      if (lastError == SyncErrorKind.SignInRefused || lastError == SyncErrorKind.ServerFileMissing)
+      {
+        _deferredStat.Clear();
+        return;
+      }
+
+      string? baseVersionHash = TryGetCachedBaseVersionHash(ctx.Ioc);
+      if (!_deferredStat.TryConsumeFollowUp(baseVersionHash, isSyncing: false, out PendingRemoteStat pending))
+        return;
+
+      if (pending.Exists)
+      {
+        ModernSyncStatusTracker.ReportOutOfSync(
+            ctx.Ioc,
+            message: null,
+            observedServerHash: pending.Sha256Hex,
+            observedServerChanged: true);
+      }
+
+      TriggerForegroundSync(ctx.Activity, ctx.Db, ctx.Ioc, ctx.IsActivityResumed, ctx.IsNetworkAllowed, pending);
+    }
+
+    private void TriggerForegroundSync(
         LifecycleAwareActivity activity,
         Database db,
         IOConnectionInfo ioc,
         Func<bool> isActivityResumed,
-        Func<bool> isNetworkAllowed)
+        Func<bool> isNetworkAllowed,
+        PendingRemoteStat observedStat)
     {
       App.Kp2a.UiThreadHandler.Post(() =>
       {
@@ -501,7 +611,12 @@ namespace keepass2android.modern
           if (activity.IsFinishing || activity.IsDestroyed)
             return;
           if (ModernSyncStatusTracker.IsSyncing(db))
+          {
+            _deferredStat.RecordIgnoredWhileSyncing(observedStat.Exists, observedStat.Sha256Hex, isInitialStat: false);
+            if (!ModernSyncStatusTracker.IsSyncing(db))
+              TryDrainDeferredStat();
             return;
+          }
 
           new SyncUtil(activity).StartSynchronizeDatabase(db, forceSynchronization: false);
         }
@@ -578,6 +693,8 @@ namespace keepass2android.modern
         {
           _cts = null;
           _activePath = null;
+          _activeContext = null;
+          _deferredStat.Clear();
         }
       }
       try { loopCts.Dispose(); } catch { }
