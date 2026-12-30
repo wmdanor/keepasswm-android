@@ -34,6 +34,7 @@ import com.jcraft.jsch.Session;
 @SuppressWarnings("unused") // Exposed by JavaFileStorageBindings
 public final class SshExecCancelToken {
 	private final AtomicBoolean _canceled = new AtomicBoolean(false);
+	private final AtomicBoolean _promptActive = new AtomicBoolean(false);
 	private final Object _lock = new Object();
 	private Socket _socket;
 	private Session _session;
@@ -41,6 +42,14 @@ public final class SshExecCancelToken {
 
 	public boolean isCanceled() {
 		return _canceled.get();
+	}
+
+	public boolean isPromptActive() {
+		return _promptActive.get();
+	}
+
+	void setPromptActive(boolean active) {
+		_promptActive.set(active);
 	}
 
 	void registerSocket(Socket socket) throws IOException {

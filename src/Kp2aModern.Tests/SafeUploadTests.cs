@@ -208,6 +208,32 @@ namespace Kp2aModern.Tests
     }
 
     [Fact]
+    public void SeedLocalCacheAsOwnVersion_FirstSyncAgainstExistingServerVault_MergesPhoneOnlyEntries()
+    {
+      // Simulate linking an existing phone vault ("only on phone", "shared") to a remote target
+      // where another device already uploaded a vault ("from desktop", "shared") with the same key.
+      var linkedIoc = new IOConnectionInfo { Path = "sftp://sync@nas.local/linked.kdbx?transport=kpwm-sync-v1" };
+      _app.Database.Ioc = linkedIoc;
+      _app.Database.Lines = new SortedSet<string> { "only on phone", "shared" };
+
+      var storage = _app.Storage();
+      storage.SeedLocalCacheAsOwnVersion(linkedIoc, Text("only on phone", "shared"));
+      Assert.True(storage.HasOwnVersion(linkedIoc));
+
+      _server.Content = Text("from desktop", "shared");
+
+      var result = Sync();
+      Assert.True(result.Success);
+      Assert.Equal(new[] { "from desktop", "only on phone", "shared" }, OnServer);
+      Assert.Equal(OnServer, _app.Database.Lines);
+      Assert.False(_app.Storage().HasLocalChanges(linkedIoc));
+
+      // Verify SeedLocalCache (used by downloads) still clears .ownversion.
+      storage.SeedLocalCache(linkedIoc, Text("from desktop", "shared"));
+      Assert.False(storage.HasOwnVersion(linkedIoc));
+    }
+
+    [Fact]
     public void LoadedVersionIsTheBaseForTheNextSave()
     {
       _server.Content = Text("shared", "from desktop");

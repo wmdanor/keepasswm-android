@@ -689,7 +689,7 @@ public class SftpStorage extends JavaFileStorageBase {
 				if (cancelToken != null) {
 					cancelToken.registerSession(session);
 				}
-				sessionConfigure(session, cInfo, allowInteractivePrompt);
+				sessionConfigure(session, cInfo, allowInteractivePrompt, cancelToken);
 				try {
 					sessionConnect(session, cInfo, requireBoundedTimeout, cancelToken);
 				} catch (JSchException connectEx) {
@@ -737,7 +737,7 @@ public class SftpStorage extends JavaFileStorageBase {
 				cancelToken.registerSession(session);
 			}
 
-			sessionConfigure(session, cInfo, allowInteractivePrompt);
+			sessionConfigure(session, cInfo, allowInteractivePrompt, cancelToken);
 			try {
 				sessionConnect(session, cInfo, requireBoundedTimeout, cancelToken);
 			} finally {
@@ -915,10 +915,67 @@ public class SftpStorage extends JavaFileStorageBase {
 		}
 	}
 
-	private void sessionConfigure(Session session, ConnectionInfo cInfo, boolean allowInteractivePrompt) {
+	private static final class PromptTrackingUserInfo implements UserInfo {
+		private final UserInfo _delegate;
+		private final SshExecCancelToken _cancelToken;
+
+		PromptTrackingUserInfo(UserInfo delegate, SshExecCancelToken cancelToken) {
+			_delegate = delegate;
+			_cancelToken = cancelToken;
+		}
+
+		@Override
+		public String getPassphrase() {
+			return _delegate.getPassphrase();
+		}
+
+		@Override
+		public String getPassword() {
+			return _delegate.getPassword();
+		}
+
+		@Override
+		public boolean promptPassword(String message) {
+			return _delegate.promptPassword(message);
+		}
+
+		@Override
+		public boolean promptPassphrase(String message) {
+			return _delegate.promptPassphrase(message);
+		}
+
+		@Override
+		public boolean promptYesNo(String message) {
+			_cancelToken.setPromptActive(true);
+			try {
+				return _delegate.promptYesNo(message);
+			} finally {
+				_cancelToken.setPromptActive(false);
+			}
+		}
+
+		@Override
+		public void showMessage(String message) {
+			_cancelToken.setPromptActive(true);
+			try {
+				_delegate.showMessage(message);
+			} finally {
+				_cancelToken.setPromptActive(false);
+			}
+		}
+	}
+
+	private void sessionConfigure(
+			Session session,
+			ConnectionInfo cInfo,
+			boolean allowInteractivePrompt,
+			SshExecCancelToken cancelToken) {
 		if (allowInteractivePrompt) {
 			Log.e(TAG, "creating SftpUserInfo");
 			UserInfo ui = new SftpUserInfo(cInfo.password, cInfo.keyPassphrase, _appContext);
+			if (cancelToken != null) {
+				ui = new PromptTrackingUserInfo(ui, cancelToken);
+			}
 			session.setUserInfo(ui);
 		} else {
 			session.setConfig("StrictHostKeyChecking", "yes");

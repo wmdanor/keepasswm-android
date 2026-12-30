@@ -2635,6 +2635,8 @@ namespace keepass2android
         DatabasesBackgroundModificationLock.ExitReadLock();
       }
 
+      keepass2android.modern.ModernSyncStatusTracker.ReportAllSyncsCanceled();
+
       return true;
 
     }

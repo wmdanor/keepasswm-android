@@ -379,5 +379,11 @@ public class SftpUriCodecTest {
 		execSession.close();
 		assertTrue(handoffSocket.isClosed());
 		assertFalse(execSession.isConnected());
+
+		assertFalse(cleanToken.isPromptActive());
+		cleanToken.setPromptActive(true);
+		assertTrue(cleanToken.isPromptActive());
+		cleanToken.setPromptActive(false);
+		assertFalse(cleanToken.isPromptActive());
 	}
 }

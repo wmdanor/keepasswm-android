@@ -358,6 +358,27 @@ namespace keepass2android.Io
     }
 
     /// <summary>
+    /// Seeds the cache with a local vault owned by this device (for example when linking an
+    /// existing vault to a remote target). Marks the cache as this device's own version under
+    /// <see cref="CacheLock"/> so the first synchronization merges with any existing remote
+    /// vault instead of replacing local-only entries.
+    /// </summary>
+    public void SeedLocalCacheAsOwnVersion(IOConnectionInfo ioc, byte[] kdbxBytes)
+    {
+      if (ioc == null)
+        throw new ArgumentNullException(nameof(ioc));
+      if (kdbxBytes == null || kdbxBytes.Length == 0)
+        throw new ArgumentException("Seed database bytes cannot be empty.", nameof(kdbxBytes));
+
+      lock (CacheLock)
+      {
+        File.WriteAllText(OwnVersionFilePath(ioc), "");
+        string hash = ReplaceCache(ioc, kdbxBytes);
+        File.WriteAllText(BaseVersionFilePath(ioc), hash);
+      }
+    }
+
+    /// <summary>
     /// Like SeedLocalCache, but keeps the cache if it is not the expected version anymore, because another operation
     /// saved something in the meantime.
     /// </summary>
