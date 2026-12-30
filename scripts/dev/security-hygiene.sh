@@ -94,20 +94,75 @@ if ! grep -A2 'intent.Action == Intents.CopyStringToClipboard$' "$app_dir/servic
     fail "CopyToClipboardService must not have copied secrets redelivered after the app was closed."
 fi
 
-# 2d. Fork and release workflows must only use actions pinned to a commit SHA
-for workflow in \
-    .github/workflows/modern-ui.yml \
-    .github/workflows/modern-ui-sign.yml \
-    .github/workflows/modern-ui-ci.yml \
-    .github/workflows/security-audit-gate.yml \
-    .github/workflows/cross-agent-timeout.yml \
-    .github/workflows/release.yml; do
-    if [[ ! -f "$workflow" ]]; then
-        fail "Expected workflow $workflow is missing."
-    elif grep -E '^[[:space:]]*(-[[:space:]]*)?uses:' "$workflow" | grep -vqE '@[0-9a-f]{40}([[:space:]]|$)'; then
-        fail "$workflow uses an action which is not pinned to a commit SHA."
-    fi
-done
+# 2d. ALL workflows must only use actions pinned to a 40-char commit SHA and obey PR least-privilege invariants
+python3 - <<'PY' || fail "Workflow static security checks failed."
+import glob
+import re
+import sys
+
+errors = []
+paths = sorted(set(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml")))
+if not paths:
+    print("ERROR: no GitHub workflow files found", file=sys.stderr)
+    sys.exit(1)
+
+pinned_count = 0
+for path in paths:
+    raw_lines = open(path, encoding="utf-8").read().splitlines()
+    clean_lines = [re.sub(r"(?<!\S)#.*$", "", ln) for ln in raw_lines]
+    clean_text = "\n".join(clean_lines)
+
+    for lineno, line in enumerate(raw_lines, 1):
+        m = re.match(r"^\s*-?\s*uses:\s*([^\s#]+)", line)
+        if m:
+            ref = m.group(1)
+            if not ref.startswith(("./", "docker://")):
+                if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref):
+                    errors.append(f"{path}:{lineno}: action not pinned to 40-char SHA: {ref}")
+                else:
+                    pinned_count += 1
+
+    has_pr = bool(
+        re.search(r"(?m)^\s+(?:-\s*)?pull_request\s*(?::|$)", clean_text)
+        or re.search(r"(?m)^on:\s*(?:pull_request\b|\[[^\]]*\bpull_request\b)", clean_text)
+    )
+    if has_pr:
+        if not re.search(r"(?m)^\s*permissions\s*:", clean_text):
+            errors.append(f"{path}: pull_request workflow must declare explicit permissions")
+        if re.search(r"(?m)^\s*permissions\s*:\s*write-all\b", clean_text) or re.search(
+            r"(?m)^\s*[a-z-]+\s*:\s*write\b", clean_text
+        ):
+            errors.append(f"{path}: pull_request workflow must not request write permissions")
+
+    has_prt = bool(
+        re.search(r"(?m)^\s+(?:-\s*)?pull_request_target\s*(?::|$)", clean_text)
+        or re.search(r"(?m)^on:\s*(?:pull_request_target\b|\[[^\]]*\bpull_request_target\b)", clean_text)
+    )
+    if has_prt:
+        for idx, ln in enumerate(clean_lines):
+            m = re.match(r"^(\s*)(?:-\s*)?uses:\s*actions/checkout@", ln)
+            if not m:
+                continue
+            step_indent = len(m.group(1))
+            block = [ln]
+            for next_ln in clean_lines[idx + 1 :]:
+                if next_ln.strip() and len(next_ln) - len(next_ln.lstrip()) <= step_indent and re.match(r"^\s*-\s+", next_ln):
+                    break
+                if next_ln.strip() and len(next_ln) - len(next_ln.lstrip()) < step_indent:
+                    break
+                block.append(next_ln)
+            block_text = "\n".join(block)
+            if not re.search(r"(?m)^\s*persist-credentials\s*:\s*false(?:\s|$)", block_text):
+                errors.append(f"{path}:{idx + 1}: pull_request_target checkout step must set persist-credentials: false")
+            if not re.search(r"(?m)^\s*ref\s*:\s*modern-ui(?:\s|$)", block_text):
+                errors.append(f"{path}:{idx + 1}: pull_request_target checkout step must explicitly pin ref: modern-ui")
+
+if errors:
+    for err in errors:
+        print(f"ERROR: {err}", file=sys.stderr)
+    sys.exit(1)
+print(f"OK [workflows]: {len(paths)} workflows verified ({pinned_count} SHA-pinned actions, least-privilege PR gates).")
+PY
 
 # 2e. Only the signing workflow, which never runs pull request code, may use the signing key
 signing_workflow=".github/workflows/modern-ui-sign.yml"

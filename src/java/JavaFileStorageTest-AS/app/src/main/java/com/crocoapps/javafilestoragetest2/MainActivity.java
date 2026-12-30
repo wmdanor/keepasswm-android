@@ -879,7 +879,7 @@ public class MainActivity extends Activity implements JavaFileStorage.FileStorag
 							onReceivePathForFileSelect(requestCode, sftpStorage1.buildFullPath(
 									host, port, initialDir, user, pwd, connectTimeout,
 									keyName, keyPassphrase, kex, shk));
-						} catch (UnsupportedEncodingException e) {
+						} catch (IOException e) {
 							e.printStackTrace();
 						}
 					})

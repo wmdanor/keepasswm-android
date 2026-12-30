@@ -37,6 +37,18 @@ namespace Kp2aModern.Tests
     }
 
     [Theory]
+    [InlineData("AndroidManifest_modern_net.xml")]
+    [InlineData("AndroidManifest_modern_nonet.xml")]
+    public void Manifest_DoesNotExportActionStartWithTask(string manifest)
+    {
+      XNamespace android = "http://schemas.android.com/apk/res/android";
+      XElement root = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Manifests", manifest)).Root!;
+      Assert.DoesNotContain(
+          root.Descendants("action"),
+          a => a.Attribute(android + "name")?.Value == "keepass2android.ACTION_START_WITH_TASK");
+    }
+
+    [Theory]
     [InlineData("MainPreferenceFragment")]
     [InlineData("SettingsFragmentApp")]
     [InlineData("QuickUnlockPreferenceFragment")]

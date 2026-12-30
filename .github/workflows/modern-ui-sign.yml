@@ -9,11 +9,18 @@ on:
   workflow_run:
     workflows:
       - Modern UI Personal Build
+      - Transparent Security Audit Gate
     types:
       - completed
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Open PR number targeting modern-ui to sign preview APKs for (explicit maintainer approval)'
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_branch }}
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.event || github.event_name }}-${{ github.event.workflow_run.head_branch || inputs.pr_number }}
   cancel-in-progress: false
 
 permissions: {}
@@ -27,12 +34,23 @@ jobs:
   sign-and-publish:
     name: Sign & Publish APKs
     if: >-
-      github.repository_owner == 'wmdanor' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.path == '.github/workflows/modern-ui.yml' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.actor.login == 'wmdanor' &&
-      github.event.workflow_run.triggering_actor.login == 'wmdanor'
+      github.repository_owner == 'wmdanor' && (
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          (
+            github.event.workflow_run.path == '.github/workflows/modern-ui.yml' ||
+            github.event.workflow_run.path == '.github/workflows/security-audit-gate.yml'
+          ) &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.actor.login == 'wmdanor' &&
+          github.event.workflow_run.triggering_actor.login == 'wmdanor'
+        ) || (
+          github.event_name == 'workflow_dispatch' &&
+          github.actor == 'wmdanor' &&
+          github.ref == 'refs/heads/modern-ui'
+        )
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
@@ -42,10 +60,14 @@ jobs:
       pull-requests: write
       statuses: write
     env:
+      EVENT_NAME: ${{ github.event_name }}
+      RUN_PATH: ${{ github.event.workflow_run.path }}
       RUN_EVENT: ${{ github.event.workflow_run.event }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
       HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       BUILD_NUM: ${{ github.event.workflow_run.run_number }}
+      DISPATCH_PR_NUMBER: ${{ inputs.pr_number }}
       UNSIGNED_DIR: ${{ github.workspace }}/unsigned
       SIGNED_DIR: ${{ github.workspace }}/signed
 
@@ -55,19 +77,94 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$RUN_EVENT" = "pull_request" ]; then
-            # Closed pull requests and builds replaced by a newer commit have nothing to publish.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [[ ! "$DISPATCH_PR_NUMBER" =~ ^[0-9]+$ ]]; then
+              echo "::error::Invalid PR number input."
+              exit 1
+            fi
+            PR="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${DISPATCH_PR_NUMBER}" \
+              | jq -c 'select(.state == "open" and .base.ref == "modern-ui" and .head.repo.full_name == .base.repo.full_name and .user.login == "wmdanor") // empty')"
+            if [ -z "$PR" ]; then
+              echo "::error::PR #${DISPATCH_PR_NUMBER} is not an open same-repo PR targeting modern-ui by wmdanor."
+              exit 1
+            fi
+            PR_HEAD_SHA="$(jq -r .head.sha <<<"$PR")"
+            BUILD_RUN="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/modern-ui.yml/runs" \
+              -f head_sha="$PR_HEAD_SHA" -f status=completed \
+              | jq -c --arg repo "$GITHUB_REPOSITORY" '.workflow_runs | map(select(.conclusion == "success" and .path == ".github/workflows/modern-ui.yml" and .head_repository.full_name == $repo and .actor.login == "wmdanor" and .triggering_actor.login == "wmdanor")) | .[0] // empty')"
+            if [ -z "$BUILD_RUN" ]; then
+              echo "::error::No successful Modern UI Personal Build found for PR #${DISPATCH_PR_NUMBER} at ${PR_HEAD_SHA}."
+              exit 1
+            fi
+            {
+              echo "kind=preview"
+              echo "pr_number=$(jq -r .number <<<"$PR")"
+              echo "pr_title=$(jq -r '.title | gsub("[\\r\\n]+"; " ")' <<<"$PR")"
+              echo "run_id=$(jq -r .id <<<"$BUILD_RUN")"
+              echo "build_num=$(jq -r .run_number <<<"$BUILD_RUN")"
+              echo "head_sha=${PR_HEAD_SHA}"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$RUN_PATH" = ".github/workflows/security-audit-gate.yml" ]; then
+            # Triggered after Transparent Security Audit Gate completes: sign any open non-draft same-repo PR
+            # by wmdanor whose current HEAD has passed the audit gate, has a green build, and is not yet signed.
+            CANDIDATES="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+              -f state=open -f base=modern-ui -f sort=updated -f direction=desc \
+              | jq -c '.[] | select(.draft == false and .head.repo.full_name == .base.repo.full_name and .user.login == "wmdanor")')"
+            FOUND_PR=""
+            FOUND_BUILD=""
+            while IFS= read -r PR; do
+              [ -z "$PR" ] && continue
+              PR_HEAD_SHA="$(jq -r .head.sha <<<"$PR")"
+              STATUSES="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${PR_HEAD_SHA}/status")"
+              AUDIT_STATE="$(jq -r '[.statuses[] | select(.context == "security-audit/transparent-review")] | .[0].state // "missing"' <<<"$STATUSES")"
+              SIGNED_STATE="$(jq -r '[.statuses[] | select(.context == "Signed APKs")] | .[0].state // "missing"' <<<"$STATUSES")"
+              if [ "$AUDIT_STATE" != "success" ] || [ "$SIGNED_STATE" = "success" ]; then
+                continue
+              fi
+              BUILD_RUN="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/modern-ui.yml/runs" \
+                -f head_sha="$PR_HEAD_SHA" -f status=completed \
+                | jq -c --arg repo "$GITHUB_REPOSITORY" '.workflow_runs | map(select(.conclusion == "success" and .path == ".github/workflows/modern-ui.yml" and .head_repository.full_name == $repo and .actor.login == "wmdanor" and .triggering_actor.login == "wmdanor")) | .[0] // empty')"
+              if [ -n "$BUILD_RUN" ]; then
+                FOUND_PR="$PR"
+                FOUND_BUILD="$BUILD_RUN"
+                break
+              fi
+            done <<< "$CANDIDATES"
+            if [ -z "$FOUND_PR" ]; then
+              echo "::notice::No audited, built, unsigned open pull request by wmdanor found after audit gate completion."
+              exit 0
+            fi
+            {
+              echo "kind=preview"
+              echo "pr_number=$(jq -r .number <<<"$FOUND_PR")"
+              echo "pr_title=$(jq -r '.title | gsub("[\\r\\n]+"; " ")' <<<"$FOUND_PR")"
+              echo "run_id=$(jq -r .id <<<"$FOUND_BUILD")"
+              echo "build_num=$(jq -r .run_number <<<"$FOUND_BUILD")"
+              echo "head_sha=$(jq -r .head.sha <<<"$FOUND_PR")"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$RUN_EVENT" = "pull_request" ]; then
+            # Closed, draft, and superseded pull requests are not automatically signed with the release keystore.
             PR="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
               -f state=open -f base=modern-ui -f "head=${GITHUB_REPOSITORY_OWNER}:${HEAD_BRANCH}" \
-              | jq -c --arg sha "$HEAD_SHA" 'map(select(.head.sha == $sha and .user.login == "wmdanor")) | .[0] // empty')"
+              | jq -c --arg sha "$HEAD_SHA" 'map(select(.head.sha == $sha and .user.login == "wmdanor" and .draft == false)) | .[0] // empty')"
             if [ -z "$PR" ]; then
-              echo "::notice::No open pull request by wmdanor is at ${HEAD_SHA}, so nothing is signed."
+              echo "::notice::No non-draft open pull request by wmdanor is at ${HEAD_SHA}, so nothing is signed."
+              exit 0
+            fi
+            # Require passing security-audit/transparent-review on HEAD_SHA before automatic signing with the production key.
+            AUDIT_STATE="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
+              | jq -r '[.statuses[] | select(.context == "security-audit/transparent-review")] | .[0].state // "missing"')"
+            if [ "$AUDIT_STATE" != "success" ]; then
+              echo "::notice::Skipping automatic PR preview signing for ${HEAD_SHA}: security-audit/transparent-review is '${AUDIT_STATE}'. Signing will run automatically once the transparent security audit passes (or via workflow_dispatch with pr_number)."
               exit 0
             fi
             {
               echo "kind=preview"
               echo "pr_number=$(jq -r .number <<<"$PR")"
               echo "pr_title=$(jq -r '.title | gsub("[\\r\\n]+"; " ")' <<<"$PR")"
+              echo "run_id=${RUN_ID}"
+              echo "build_num=${BUILD_NUM}"
+              echo "head_sha=${HEAD_SHA}"
             } >> "$GITHUB_OUTPUT"
           elif [ "$RUN_EVENT" = "push" ] || [ "$RUN_EVENT" = "workflow_dispatch" ]; then
             if [ "$HEAD_BRANCH" != "modern-ui" ]; then
@@ -80,7 +177,12 @@ jobs:
               echo "::error::${HEAD_SHA} is not on modern-ui."
               exit 1
             fi
-            echo "kind=stable" >> "$GITHUB_OUTPUT"
+            {
+              echo "kind=stable"
+              echo "run_id=${RUN_ID}"
+              echo "build_num=${BUILD_NUM}"
+              echo "head_sha=${HEAD_SHA}"
+            } >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout signing script from modern-ui
@@ -98,7 +200,7 @@ jobs:
         with:
           name: unsigned-apks
           path: ${{ env.UNSIGNED_DIR }}
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ steps.target.outputs.run_id }}
           github-token: ${{ github.token }}
 
       - name: Sign APKs
@@ -108,12 +210,15 @@ jobs:
           PERSONAL_KEYSTORE_BASE64: ${{ secrets.PERSONAL_KEYSTORE_BASE64 }}
           PERSONAL_KEYSTORE_PASS: ${{ secrets.PERSONAL_KEYSTORE_PASS }}
           PERSONAL_KEY_PASS: ${{ secrets.PERSONAL_KEY_PASS }}
-        run: ./scripts/dev/sign-release-apks.sh "$UNSIGNED_DIR" "$SIGNED_DIR" "$BUILD_NUM"
+          TARGET_BUILD_NUM: ${{ steps.target.outputs.build_num }}
+          TARGET_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+        run: ./scripts/dev/sign-release-apks.sh "$UNSIGNED_DIR" "$SIGNED_DIR" "$TARGET_BUILD_NUM" "$TARGET_HEAD_SHA"
 
       - name: Publish versioned GitHub Release
         if: steps.target.outputs.kind == 'stable'
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           VERSION_NAME: ${{ steps.sign.outputs.version_name }}
           VERSION_CODE: ${{ steps.sign.outputs.version_code }}
           RELEASE_VER: ${{ steps.sign.outputs.release_ver }}
@@ -175,6 +280,7 @@ jobs:
         if: steps.target.outputs.kind == 'preview'
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           PR_TITLE: ${{ steps.target.outputs.pr_title }}
           VERSION_NAME: ${{ steps.sign.outputs.version_name }}
@@ -250,13 +356,15 @@ jobs:
 
       # Checks of this workflow belong to modern-ui, so show the result on the built commit.
       - name: Report result on the commit
-        if: always() && steps.target.outputs.kind != ''
+        if: always() && steps.target.outputs.kind != '' && steps.target.outputs.head_sha != ''
         env:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          TARGET_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+          TARGET_BUILD_NUM: ${{ steps.target.outputs.build_num }}
         run: |
-          gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${TARGET_HEAD_SHA}" \
             -f state="$STATE" \
             -f context="Signed APKs" \
-            -f description="Build ${BUILD_NUM}" \
+            -f description="Build ${TARGET_BUILD_NUM}" \
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null

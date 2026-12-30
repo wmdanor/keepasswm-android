@@ -286,6 +286,10 @@ public class AutoFillService extends AccessibilityService {
             startKp2aIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             String taskName = "SearchUrlTask";
             startKp2aIntent.putExtra("KP2A_APPTASK", taskName);
+            String ipcToken = getApplicationContext().getSharedPreferences("kp2a_internal_ipc", android.content.Context.MODE_PRIVATE).getString("token", null);
+            if (ipcToken != null) {
+                startKp2aIntent.putExtra("KP2A_INTERNAL_IPC_TOKEN", ipcToken);
+            }
             startKp2aIntent.putExtra("UrlToSearch", url);
         }
 

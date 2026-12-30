@@ -653,10 +653,8 @@ namespace keepass2android.modern
         AppTask? appTask = null;
         if (AppTask.TryGetFromActivityResult(data, ref appTask) && appTask != null)
         {
-          var retData = new Intent();
           AppTask = appTask;
-          appTask.ToIntent(retData);
-          SetResult(KeePass.ExitNormal, retData);
+          appTask.SetActivityResult(this, KeePass.ExitNormal);
         }
       }
 
@@ -685,6 +683,11 @@ namespace keepass2android.modern
 
     private void RequiresRefresh()
     {
+      if (!AppTask.IsInternalCaller(this))
+      {
+        SetResult(KeePass.ExitRefresh);
+        return;
+      }
       var ret = new Intent();
       ret.PutExtra(EntryActivity.KeyRefreshPos, _pos);
       AppTask.ToIntent(ret);
@@ -855,9 +858,7 @@ namespace keepass2android.modern
       {
         RunOnUiThread(() =>
         {
-          var resIntent = new Intent();
-          new NullTask().ToIntent(resIntent);
-          SetResult(KeePass.ExitCloseAfterTaskComplete, resIntent);
+          new NullTask().SetActivityResult(this, KeePass.ExitCloseAfterTaskComplete);
           Finish();
         });
       }, null, timeToWait, TimeSpan.FromMilliseconds(-1));

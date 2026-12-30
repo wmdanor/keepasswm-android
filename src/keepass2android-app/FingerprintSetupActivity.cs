@@ -165,7 +165,7 @@ namespace keepass2android
       get { return App.Kp2a.CurrentDb.CurrentFingerprintPrefKey; }
     }
 
-    private void StoreUnlockMode()
+    private void StoreUnlockMode(AndroidX.Biometric.BiometricPrompt.CryptoObject cryptoObject = null)
     {
       ISharedPreferencesEditor edit = PreferenceManager.GetDefaultSharedPreferences(this).Edit();
       if (_unlockMode == FingerprintUnlockMode.Disabled)
@@ -179,20 +179,21 @@ namespace keepass2android
           if (_unlockMode == FingerprintUnlockMode.FullUnlock)
           {
             var userKey = App.Kp2a.CurrentDb.KpDatabase.MasterKey.GetUserKey<KcpPassword>();
-            _enc.StoreEncrypted(userKey != null ? userKey.Password.ReadString() : "", CurrentPreferenceKey, edit);
+            _enc.StoreEncrypted(userKey != null ? userKey.Password.ReadString() : "", CurrentPreferenceKey, edit, cryptoObject);
           }
           else
-            _enc.StoreEncrypted("QuickUnlock" /*some dummy data*/, CurrentPreferenceKey, edit);
+            _enc.StoreEncrypted(keepass2android.modern.Core.QuickUnlockBiometricVerifier.QuickUnlockSentinel, CurrentPreferenceKey, edit, cryptoObject);
         }
         catch (Exception e)
         {
+          Kp2aLog.LogUnexpectedError(e);
           new MaterialAlertDialogBuilder(this)
               .SetTitle(GetString(Resource.String.ErrorOcurred))
               .SetMessage(GetString(Resource.String.FingerprintSetupFailed))
               .SetCancelable(false)
               .SetPositiveButton(Android.Resource.String.Ok, (sender, args) => { })
               .Show();
-
+          return;
         }
 
       }
@@ -287,8 +288,14 @@ namespace keepass2android
     private ImageView _fpIcon;
     private TextView _fpTextView;
 
-    public void OnBiometricAuthSucceeded()
+    public void OnBiometricAuthSucceeded(AndroidX.Biometric.BiometricPrompt.CryptoObject cryptoObject)
     {
+      if (cryptoObject?.Cipher == null)
+      {
+        OnBiometricError(GetString(Resource.String.FingerprintSetupFailed));
+        return;
+      }
+
       _unlockMode = _desiredUnlockMode;
 
       _fpTextView.RemoveCallbacks(ResetErrorTextRunnable);
@@ -300,7 +307,7 @@ namespace keepass2android
         FindViewById(Resource.Id.radio_buttons).Visibility = ViewStates.Visible;
         FindViewById(Resource.Id.fingerprint_auth_container).Visibility = ViewStates.Gone;
 
-        StoreUnlockMode();
+        StoreUnlockMode(cryptoObject);
         UpdateCloseDatabaseAfterFailedBiometricQuickUnlockVisibility();
 
 

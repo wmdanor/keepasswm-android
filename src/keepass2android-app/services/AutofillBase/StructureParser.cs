@@ -89,45 +89,61 @@ namespace keepass2android.services.AutofillBase
 
     public AutofillView<ViewNodeInputField> GetAutofillView()
     {
-      AutofillView<ViewNodeInputField> autofillView = new AutofillView<ViewNodeInputField>();
+      string activityPackage = _structure.ActivityComponent?.PackageName;
+      if (string.IsNullOrWhiteSpace(activityPackage))
+      {
+        throw new Java.Lang.SecurityException("Missing activity package name in AssistStructure");
+      }
 
+      AutofillView<ViewNodeInputField> autofillView = new AutofillView<ViewNodeInputField>
+      {
+        PackageId = activityPackage
+      };
 
       int nodeCount = _structure.WindowNodeCount;
       for (int i = 0; i < nodeCount; i++)
       {
         var node = _structure.GetWindowNodeAt(i);
-
-        var view = node.RootViewNode;
-        ParseRecursive(autofillView, view);
+        var view = node?.RootViewNode;
+        if (view != null)
+          ParseRecursive(autofillView, view);
       }
 
-      autofillView.PackageId = autofillView.PackageId ?? _structure.ActivityComponent.PackageName;
-
       return autofillView;
-
     }
-
 
     void ParseRecursive(AutofillView<ViewNodeInputField> autofillView, AssistStructure.ViewNode viewNode)
     {
-      String webDomain = viewNode.WebDomain;
-      if ((autofillView.PackageId == null) && (!string.IsNullOrWhiteSpace(viewNode.IdPackage)) &&
-          (viewNode.IdPackage != "android"))
-      {
-        autofillView.PackageId = viewNode.IdPackage;
-      }
-
-      DomainName outDomain;
-      if (DomainName.TryParse(webDomain, domainSuffixParserCache, out outDomain))
-      {
-        webDomain = outDomain.RawDomainName;
-      }
-
+      // Never read viewNode.IdPackage: it is client-controlled via ViewStructure.setId()
+      // and must not override the OS-verified _structure.ActivityComponent.PackageName.
+      string rawWebDomain = viewNode.WebDomain;
+      string webDomain = string.IsNullOrWhiteSpace(rawWebDomain) ? null : rawWebDomain.Trim();
       if (webDomain != null)
       {
+        if (DomainName.TryParse(webDomain, domainSuffixParserCache, out DomainName outDomain))
+        {
+          webDomain = outDomain.RawDomainName;
+        }
+
+        string webScheme = null;
+        if (OperatingSystem.IsAndroidVersionAtLeast(28))
+        {
+          string rawWebScheme = viewNode.WebScheme;
+          webScheme = string.IsNullOrWhiteSpace(rawWebScheme) ? null : rawWebScheme.Trim().ToLowerInvariant();
+        }
+
+        try
+        {
+          (webDomain, webScheme) = AutofillTrustPinHelper.NormalizeWebTarget(webDomain, webScheme);
+        }
+        catch (System.Security.SecurityException ex)
+        {
+          throw new Java.Lang.SecurityException(ex.Message);
+        }
+
         if (!string.IsNullOrEmpty(autofillView.WebDomain))
         {
-          if (webDomain != autofillView.WebDomain)
+          if (!string.Equals(webDomain, autofillView.WebDomain, StringComparison.OrdinalIgnoreCase))
           {
             throw new Java.Lang.SecurityException($"Found multiple web domains: valid= {autofillView.WebDomain}, child={webDomain}");
           }
@@ -135,6 +151,21 @@ namespace keepass2android.services.AutofillBase
         else
         {
           autofillView.WebDomain = webDomain;
+        }
+
+        if (!string.IsNullOrEmpty(webScheme))
+        {
+          if (!string.IsNullOrEmpty(autofillView.WebScheme))
+          {
+            if (!string.Equals(webScheme, autofillView.WebScheme, StringComparison.OrdinalIgnoreCase))
+            {
+              throw new Java.Lang.SecurityException($"Found multiple web schemes: valid={autofillView.WebScheme}, child={webScheme}");
+            }
+          }
+          else
+          {
+            autofillView.WebScheme = webScheme;
+          }
         }
       }
 

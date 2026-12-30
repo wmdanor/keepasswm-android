@@ -1,0 +1,39 @@
+name: "Cleanup PR Preview Release"
+
+# Runs in the trusted base-branch context on PR close without checking out PR code,
+# keeping pull_request workflows strictly read-only.
+on:
+  pull_request_target:
+    branches:
+      - modern-ui
+    types:
+      - closed
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup-pr-preview:
+    name: Cleanup PR Preview Release
+    if: >-
+      github.repository_owner == 'wmdanor' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Delete temporary PR preview release and tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid PR number."
+            exit 1
+          fi
+          PR_TAG="pr-${PR_NUMBER}"
+          if gh release view "$PR_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$PR_TAG" --yes --cleanup-tag -R "$GITHUB_REPOSITORY"
+            echo "Deleted temporary PR preview release and tag ${PR_TAG}."
+          else
+            echo "No temporary PR preview release found for ${PR_TAG}."
+          fi

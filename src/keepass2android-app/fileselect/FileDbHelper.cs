@@ -110,15 +110,23 @@ namespace keepass2android
       mDb.Close();
     }
 
+    internal static string NormalizeStoredPath(string path)
+    {
+      return keepass2android.modern.Core.UriCredentialSanitizer.IsSftpUri(path)
+          ? keepass2android.modern.Core.UriCredentialSanitizer.StripCredentials(path)
+          : path;
+    }
+
     public long CreateFile(IOConnectionInfo ioc, string keyFile, bool updateLastUsageTimestamp, string displayName = "")
     {
+      string pathToStore = NormalizeStoredPath(ioc.Path);
 
       // Check to see if this filename is already used
       ICursor cursor;
       try
       {
         cursor = mDb.Query(true, FileTable, new[] { KeyFileId },
-        KeyFileFilename + "=?", new[] { ioc.Path }, null, null, null, null);
+        KeyFileFilename + "=?", new[] { pathToStore }, null, null, null, null);
       }
       catch (Exception)
       {
@@ -160,7 +168,7 @@ namespace keepass2android
       else
       {
         var vals = new ContentValues();
-        vals.Put(KeyFileFilename, ioc.Path);
+        vals.Put(KeyFileFilename, pathToStore);
         vals.Put(KeyFileKeyfile, keyFile);
         vals.Put(KeyFileUsername, iocToStore.UserName);
         vals.Put(KeyFilePassword, iocToStore.Password);
@@ -214,12 +222,137 @@ namespace keepass2android
 
     public void DeleteFile(String filename)
     {
-      mDb.Delete(FileTable, KeyFileFilename + " = ?", new[] { filename });
+      string normalized = NormalizeStoredPath(filename);
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      var removedSftpUris = CollectSftpUrisForRemoval(filename, normalized);
+#endif
+      mDb.Delete(FileTable, KeyFileFilename + " = ?", new[] { normalized });
+      if (!string.Equals(normalized, filename, StringComparison.Ordinal))
+        mDb.Delete(FileTable, KeyFileFilename + " = ?", new[] { filename });
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      PruneUnusedSftpCredentialsBestEffort(removedSftpUris);
+#endif
     }
+
+    internal void DeleteExactRawFilename(String rawFilename)
+    {
+      if (string.IsNullOrEmpty(rawFilename))
+        return;
+      mDb.Delete(FileTable, KeyFileFilename + " = ?", new[] { rawFilename });
+    }
+
     public void DeleteAll()
     {
       mDb.Delete(FileTable, null, null);
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+      ClearAllSftpCredentialsBestEffort();
+#endif
     }
+
+#if !EXCLUDE_JAVAFILESTORAGE && !NoNet
+    private System.Collections.Generic.List<string> CollectSftpUrisForRemoval(string rawFilename, string normalizedFilename)
+    {
+      var removed = new System.Collections.Generic.List<string>();
+      if (keepass2android.modern.Core.UriCredentialSanitizer.IsSftpUri(normalizedFilename))
+        removed.Add(normalizedFilename);
+
+      try
+      {
+        string selection = string.Equals(normalizedFilename, rawFilename, StringComparison.Ordinal)
+            ? KeyFileFilename + " = ?"
+            : KeyFileFilename + " = ? OR " + KeyFileFilename + " = ?";
+        string[] args = string.Equals(normalizedFilename, rawFilename, StringComparison.Ordinal)
+            ? new[] { normalizedFilename }
+            : new[] { normalizedFilename, rawFilename };
+
+        using ICursor cursor = mDb.Query(FileTable, new[] { KeyFileKeyfile }, selection, args, null, null, null);
+        if (cursor != null)
+        {
+          int keyCol = cursor.GetColumnIndexOrThrow(KeyFileKeyfile);
+          while (cursor.MoveToNext())
+          {
+            AddSftpKeyFileUriIfPresent(removed, cursor.GetString(keyCol));
+          }
+        }
+      }
+      catch (Exception ex)
+      {
+        Kp2aLog.Log("Could not inspect SFTP keyfiles before delete: " + ex.Message);
+      }
+
+      return removed;
+    }
+
+    private void PruneUnusedSftpCredentialsBestEffort(System.Collections.Generic.List<string> removedSftpUris)
+    {
+      if (removedSftpUris == null || removedSftpUris.Count == 0)
+        return;
+
+      try
+      {
+        var remainingSftpUris = new System.Collections.Generic.List<string>();
+        using (ICursor cursor = mDb.Query(FileTable, new[] { KeyFileFilename, KeyFileKeyfile }, null, null, null, null, null))
+        {
+          if (cursor != null)
+          {
+            int fileCol = cursor.GetColumnIndexOrThrow(KeyFileFilename);
+            int keyCol = cursor.GetColumnIndexOrThrow(KeyFileKeyfile);
+            while (cursor.MoveToNext())
+            {
+              string fn = cursor.GetString(fileCol);
+              if (keepass2android.modern.Core.UriCredentialSanitizer.IsSftpUri(fn))
+                remainingSftpUris.Add(fn);
+              AddSftpKeyFileUriIfPresent(remainingSftpUris, cursor.GetString(keyCol));
+            }
+          }
+        }
+
+        string[] remainingArray = remainingSftpUris.ToArray();
+        var sftpStorage = new Keepass2android.Javafilestorage.SftpStorage(mCtx.ApplicationContext ?? mCtx);
+        foreach (string removedUri in removedSftpUris)
+        {
+          sftpStorage.PruneUnusedCredentialsForUri(removedUri, remainingArray);
+        }
+      }
+      catch (Exception ex)
+      {
+        Kp2aLog.Log("SFTP credential cleanup skipped: " + ex.Message);
+      }
+    }
+
+    private void ClearAllSftpCredentialsBestEffort()
+    {
+      try
+      {
+        var sftpStorage = new Keepass2android.Javafilestorage.SftpStorage(mCtx.ApplicationContext ?? mCtx);
+        sftpStorage.ClearAllStoredCredentials();
+      }
+      catch (Exception ex)
+      {
+        Kp2aLog.Log("SFTP credential clear skipped: " + ex.Message);
+      }
+    }
+
+    private static void AddSftpKeyFileUriIfPresent(System.Collections.Generic.List<string> target, string keyFile)
+    {
+      if (string.IsNullOrEmpty(keyFile))
+        return;
+      if (keepass2android.modern.Core.UriCredentialSanitizer.IsSftpUri(keyFile))
+      {
+        target.Add(keyFile);
+        return;
+      }
+      try
+      {
+        var kfIoc = IOConnectionInfo.UnserializeFromString(keyFile);
+        if (keepass2android.modern.Core.UriCredentialSanitizer.IsSftpUri(kfIoc?.Path))
+          target.Add(kfIoc.Path);
+      }
+      catch (Exception)
+      {
+      }
+    }
+#endif
 
     static string[] GetColumnList()
     {
@@ -272,29 +405,22 @@ namespace keepass2android
 
     public String GetKeyFileForFile(String name)
     {
-      ICursor cursor = mDb.Query(true, FileTable, GetColumnList(),
-      KeyFileFilename + "= ?", new[] { name }, null, null, null, null);
-
-      if (cursor == null)
-      {
-        return null;
-      }
-
-      String keyfileFilename;
-
-      if (cursor.MoveToFirst())
-      {
-        keyfileFilename = cursor.GetString(cursor.GetColumnIndexOrThrow(KeyFileKeyfile));
-      }
-      else
-      {
-        // Cursor is empty
-        keyfileFilename = null;
-      }
-      cursor.Close();
-      if (keyfileFilename == "")
+      string normalized = NormalizeStoredPath(name);
+      string keyfileFilename = QueryKeyFileExact(normalized);
+      if (keyfileFilename == null && !string.Equals(normalized, name, StringComparison.Ordinal))
+        keyfileFilename = QueryKeyFileExact(name);
+      if (string.IsNullOrEmpty(keyfileFilename))
         return null;
       return keyfileFilename;
+    }
+
+    private String QueryKeyFileExact(String exactName)
+    {
+      using ICursor cursor = mDb.Query(true, FileTable, GetColumnList(),
+          KeyFileFilename + "= ?", new[] { exactName }, null, null, null, null);
+      if (cursor == null || !cursor.MoveToFirst())
+        return null;
+      return cursor.GetString(cursor.GetColumnIndexOrThrow(KeyFileKeyfile));
     }
 
     public bool HasRecentFiles()
@@ -336,9 +462,16 @@ namespace keepass2android
 
     /// <summary>
     /// Runs a one-time path migration across stored database and keyfile locations inside a
-    /// transaction. Used to convert pre-encoded legacy SFTP URIs to RFC 3986 percent-encoded URIs.
+    /// transaction. Used to convert pre-encoded legacy SFTP URIs to RFC 3986 percent-encoded URIs
+    /// and to externalize embedded SFTP credentials. Returns {@code true} only when the migration
+    /// completed and was recorded; returns {@code false} if a retryable storage failure occurred so
+    /// the caller leaves its completion marker unset and retries on the next start.
     /// </summary>
-    public void MigrateStoredPaths(string migrationName, Func<string, string> migrateUri, Action<string, string> onPathChanged)
+    public bool MigrateStoredPaths(
+        string migrationName,
+        Func<string, string> migrateUri,
+        Action<string, string> onPathChanged,
+        bool failRetryableOnIOException = false)
     {
       mDb.ExecSQL("CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY);");
       using (ICursor doneCursor = mDb.Query(
@@ -349,7 +482,7 @@ namespace keepass2android
           null, null, null))
       {
         if (doneCursor != null && doneCursor.MoveToFirst())
-          return;
+          return true;
       }
 
       var rows = new System.Collections.Generic.List<keepass2android.modern.Core.ModernSftpVaultKeyHelper.StoredPathRow>();
@@ -375,6 +508,7 @@ namespace keepass2android
         }
       }
 
+      bool hadRetryableFailure = false;
       System.Collections.Generic.List<keepass2android.modern.Core.ModernSftpVaultKeyHelper.StoredPathMigrationAction> actions;
       System.Collections.Generic.List<keepass2android.modern.Core.ModernSftpVaultKeyHelper.StoredPathChange> orderedPathChanges;
       if (rows.Count == 0)
@@ -394,6 +528,12 @@ namespace keepass2android
               {
                 string migrated = migrateUri(fileName);
                 return !string.IsNullOrEmpty(migrated) ? migrated : fileName;
+              }
+              catch (Java.IO.IOException ex) when (failRetryableOnIOException && ex is not Java.IO.UnsupportedEncodingException)
+              {
+                hadRetryableFailure = true;
+                Kp2aLog.Log("Deferring SFTP credential migration due to temporary storage error: " + ex.GetType().Name);
+                return fileName;
               }
               catch (Exception ex)
               {
@@ -431,6 +571,11 @@ namespace keepass2android
                   }
                 }
               }
+              catch (Java.IO.IOException ex) when (failRetryableOnIOException && ex is not Java.IO.UnsupportedEncodingException)
+              {
+                hadRetryableFailure = true;
+                Kp2aLog.Log("Deferring SFTP keyfile credential migration due to temporary storage error: " + ex.GetType().Name);
+              }
               catch (Exception)
               {
                 // Non-IOC key provider string or unmigratable keyfile: preserve as-is.
@@ -460,11 +605,14 @@ namespace keepass2android
           mDb.Update(FileTable, vals, KeyFileId + " = ?", new[] { action.Id.ToString(CultureInfo.InvariantCulture) });
         }
 
-        // Record completion atomically with the row updates so partial cache/pref errors or
-        // process death after commit can never re-run a non-idempotent URI migration.
-        var migrationRow = new ContentValues();
-        migrationRow.Put("name", migrationName);
-        mDb.InsertWithOnConflict("migrations", null, migrationRow, Conflict.Ignore);
+        // Only record completion when no retryable Keystore/storage write failed; otherwise keep
+        // failed rows untouched and retry the idempotent migration on next launch.
+        if (!hadRetryableFailure)
+        {
+          var migrationRow = new ContentValues();
+          migrationRow.Put("name", migrationName);
+          mDb.InsertWithOnConflict("migrations", null, migrationRow, Conflict.Ignore);
+        }
 
         mDb.SetTransactionSuccessful();
         committed = true;
@@ -488,6 +636,8 @@ namespace keepass2android
           }
         }
       }
+
+      return committed && !hadRetryableFailure;
     }
   }
 

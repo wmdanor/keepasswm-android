@@ -39,7 +39,7 @@ namespace keepass2android
 {
   public interface IBiometricAuthCallback
   {
-    void OnBiometricAuthSucceeded();
+    void OnBiometricAuthSucceeded(BiometricPrompt.CryptoObject cryptoObject);
     void OnBiometricError(string toString);
     void OnBiometricAttemptFailed(string message);
   }
@@ -262,25 +262,29 @@ namespace keepass2android
 
     }
 
-    public string Encrypt(string textToEncrypt)
+    public string Encrypt(string textToEncrypt, Javax.Crypto.Cipher authenticatedCipher = null)
     {
+      if (authenticatedCipher == null)
+        throw new Java.Security.GeneralSecurityException("Authenticated biometric encryption cipher is required");
       Kp2aLog.Log("FP: Encrypting");
-      return Base64.EncodeToString(_cipher.DoFinal(System.Text.Encoding.UTF8.GetBytes(textToEncrypt)), 0);
+      return Base64.EncodeToString(authenticatedCipher.DoFinal(System.Text.Encoding.UTF8.GetBytes(textToEncrypt)), 0);
     }
 
 
-    public void StoreEncrypted(string textToEncrypt, string prefKey, Context context)
+    public void StoreEncrypted(string textToEncrypt, string prefKey, Context context, BiometricPrompt.CryptoObject cryptoObject)
     {
       var edit = PreferenceManager.GetDefaultSharedPreferences(context).Edit();
-      StoreEncrypted(textToEncrypt, prefKey, edit);
+      StoreEncrypted(textToEncrypt, prefKey, edit, cryptoObject);
       edit.Commit();
     }
 
-    public void StoreEncrypted(string textToEncrypt, string prefKey, ISharedPreferencesEditor edit)
+    public void StoreEncrypted(string textToEncrypt, string prefKey, ISharedPreferencesEditor edit, BiometricPrompt.CryptoObject cryptoObject)
     {
-      edit.PutString(prefKey, Encrypt(textToEncrypt));
-      edit.PutString(GetIvPrefKey(prefKey), Base64.EncodeToString(CipherIv, 0));
-
+      if (cryptoObject?.Cipher == null)
+        throw new Java.Security.GeneralSecurityException("Authenticated biometric CryptoObject cipher is required");
+      var cipher = cryptoObject.Cipher;
+      edit.PutString(prefKey, Encrypt(textToEncrypt, cipher));
+      edit.PutString(GetIvPrefKey(prefKey), Base64.EncodeToString(cipher.GetIV(), 0));
     }
 
 
@@ -389,17 +393,23 @@ namespace keepass2android
     }
 
 
-    public string Decrypt(string encryted)
+    public string Decrypt(string encryted, Javax.Crypto.Cipher authenticatedCipher)
     {
+      if (authenticatedCipher == null)
+        throw new Java.Security.GeneralSecurityException("Authenticated biometric CryptoObject cipher is required");
+      if (string.IsNullOrEmpty(encryted))
+        throw new Java.Security.GeneralSecurityException("No stored biometric ciphertext");
       Kp2aLog.Log("FP: Decrypting ");
       byte[] encryptedBytes = Base64.Decode(encryted, 0);
-      return System.Text.Encoding.UTF8.GetString(_cipher.DoFinal(encryptedBytes));
+      return System.Text.Encoding.UTF8.GetString(authenticatedCipher.DoFinal(encryptedBytes));
     }
 
-    public string DecryptStored(string prefKey)
+    public string DecryptStored(string prefKey, BiometricPrompt.CryptoObject cryptoObject)
     {
+      if (cryptoObject?.Cipher == null)
+        throw new Java.Security.GeneralSecurityException("Authenticated biometric CryptoObject cipher is required");
       string enc = PreferenceManager.GetDefaultSharedPreferences(_context).GetString(prefKey, null);
-      return Decrypt(enc);
+      return Decrypt(enc, cryptoObject.Cipher);
     }
   }
 
@@ -523,7 +533,8 @@ namespace keepass2android
 
     public override void OnAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result)
     {
-      new Handler(Looper.MainLooper).Post(() => _callback.OnBiometricAuthSucceeded());
+      var cryptoObject = result?.CryptoObject;
+      new Handler(Looper.MainLooper).Post(() => _callback.OnBiometricAuthSucceeded(cryptoObject));
     }
 
     public override void OnAuthenticationError(int errorCode, ICharSequence errString)

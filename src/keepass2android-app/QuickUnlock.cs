@@ -310,17 +310,80 @@ namespace keepass2android
       }
     }
 
-    public void OnBiometricAuthSucceeded()
+    public void OnBiometricAuthSucceeded(AndroidX.Biometric.BiometricPrompt.CryptoObject cryptoObject)
     {
       Kp2aLog.Log("OnFingerprintAuthSucceeded");
-      _biometryIdentifier?.StopListening();
+      var biometryIdentifier = _biometryIdentifier;
+      biometryIdentifier?.StopListening();
+
+      var db = App.Kp2a.GetDbForQuickUnlock();
+      if (db == null)
+      {
+        Finish();
+        return;
+      }
+      if (IsFinishing || IsDestroyed || biometryIdentifier == null)
+      {
+        Kp2aLog.Log("QuickUnlock biometric auth ignored because activity is paused or finishing.");
+        return;
+      }
+      if (biometryIdentifier is not BiometricDecryption biometricDec || cryptoObject?.Cipher == null)
+      {
+        Kp2aLog.Log("QuickUnlock biometric auth missing CryptoObject or decryption state.");
+        return;
+      }
+
+      FingerprintUnlockMode um;
+      Enum.TryParse(
+        PreferenceManager.GetDefaultSharedPreferences(this).GetString(db.CurrentFingerprintModePrefKey, ""),
+        out um);
+      if (um != FingerprintUnlockMode.QuickUnlock && um != FingerprintUnlockMode.FullUnlock)
+      {
+        Kp2aLog.Log("QuickUnlock biometric auth rejected because biometric unlock is disabled.");
+        return;
+      }
+
+      string decryptedPayload;
+      try
+      {
+        decryptedPayload = biometricDec.DecryptStored(db.CurrentFingerprintPrefKey, cryptoObject);
+      }
+      catch (Java.Security.GeneralSecurityException ex)
+      {
+        Kp2aLog.Log("GeneralSecurityException in QuickUnlock DecryptStored");
+        Kp2aLog.LogUnexpectedError(ex);
+        HandleFingerprintKeyInvalidated();
+        return;
+      }
+      catch (Exception ex)
+      {
+        Kp2aLog.Log("Unexpected exception in QuickUnlock DecryptStored");
+        Kp2aLog.LogUnexpectedError(ex);
+        HandleFingerprintKeyInvalidated();
+        return;
+      }
+
+      string expectedMasterPassword = null;
+      if (um == FingerprintUnlockMode.FullUnlock)
+      {
+        var userKey = db.KpDatabase?.MasterKey?.GetUserKey<KcpPassword>();
+        expectedMasterPassword = userKey != null ? userKey.Password.ReadString() : "";
+      }
+
+      if (!keepass2android.modern.Core.QuickUnlockBiometricVerifier.VerifyDecryptedPayload(
+            um == FingerprintUnlockMode.FullUnlock,
+            decryptedPayload,
+            expectedMasterPassword))
+      {
+        Kp2aLog.Log("QuickUnlock biometric decrypted payload mismatch.");
+        HandleFingerprintKeyInvalidated();
+        return;
+      }
+
       App.Kp2a.OnUserVerificationSucceeded();
       var btn = FindViewById<ImageButton>(Resource.Id.fingerprintbtn);
       if (btn != null)
         btn.SetImageResource(Resource.Drawable.ic_fingerprint_success);
-
-      EditText pwd = (EditText)FindViewById(Resource.Id.QuickUnlock_password);
-      pwd.Text = ExpectedPasswordPart;
 
       if (btn != null)
       {
@@ -334,8 +397,6 @@ namespace keepass2android
       {
         UnlockAndSyncAndClose();
       }
-
-
     }
     private bool InitFingerprintUnlock()
     {
@@ -427,6 +488,8 @@ namespace keepass2android
     {
       //the key is gone or invalid: stale preferences (e.g. restored from a backup) must not be kept
       var db = App.Kp2a.GetDbForQuickUnlock();
+      if (db == null)
+        return;
       ISharedPreferencesEditor edit = PreferenceManager.GetDefaultSharedPreferences(this).Edit();
       edit.PutString(db.CurrentFingerprintPrefKey, "");
       edit.PutString(db.CurrentFingerprintModePrefKey, FingerprintUnlockMode.Disabled.ToString());

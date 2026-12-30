@@ -758,6 +758,7 @@ namespace Kp2aAutofillParser
 
     public string? PackageId { get; set; } = null;
     public string WebDomain { get; set; } = null;
+    public string WebScheme { get; set; } = null;
   }
 
   public interface ILogger
@@ -800,6 +801,24 @@ namespace Kp2aAutofillParser
 
       public string WebDomain { get; set; }
 
+      public string WebScheme { get; set; }
+
+      /// <summary>
+      /// Full web origin (<c>scheme://host</c>) when <see cref="WebScheme"/> is available, or bare
+      /// <see cref="WebDomain"/> on pre-API-28 structures without a scheme, or <c>null</c> for native apps.
+      /// </summary>
+      public string WebOrigin
+      {
+        get
+        {
+          if (string.IsNullOrWhiteSpace(WebDomain))
+            return null;
+          if (!string.IsNullOrWhiteSpace(WebScheme))
+            return WebScheme.Trim().ToLowerInvariant() + "://" + WebDomain;
+          return WebDomain;
+        }
+      }
+
       /// <summary>
       /// If PackageName and WebDomain are not compatible (by DAL or because PackageName is a trusted browser in which case we treat all domains as "compatible"
       /// we need to issue a warning. If we would fill credentials for the package, a malicious website could try to get credentials for the app.
@@ -811,7 +830,7 @@ namespace Kp2aAutofillParser
       {
         get
         {
-          return WebDomain ?? PackageNameWithPseudoSchema;
+          return WebOrigin ?? PackageNameWithPseudoSchema;
         }
       }
 
@@ -821,7 +840,9 @@ namespace Kp2aAutofillParser
       public bool IsSameSignIn(AutofillTargetId other)
       {
         return PackageName == other.PackageName
-               && (string.IsNullOrEmpty(WebDomain) || string.IsNullOrEmpty(other.WebDomain) || WebDomain == other.WebDomain);
+               && (string.IsNullOrEmpty(WebDomain) || string.IsNullOrEmpty(other.WebDomain) || WebDomain == other.WebDomain)
+               && (string.IsNullOrEmpty(WebScheme) || string.IsNullOrEmpty(other.WebScheme)
+                   || string.Equals(WebScheme, other.WebScheme, StringComparison.OrdinalIgnoreCase));
       }
     }
 
@@ -842,10 +863,23 @@ namespace Kp2aAutofillParser
     /// <param name="forFill">If set to <c>true</c> for fill.</param>
     protected virtual AutofillTargetId Parse(bool forFill, AutofillView<FieldT> autofillView)
     {
+      if (autofillView == null || string.IsNullOrWhiteSpace(autofillView.PackageId))
+      {
+        throw new System.Security.SecurityException("Missing caller package identity in autofill structure");
+      }
+
+      var (normalizedDomain, normalizedScheme) = AutofillTrustPinHelper.NormalizeWebTarget(
+        autofillView.WebDomain,
+        autofillView.WebScheme);
+      autofillView.WebDomain = normalizedDomain;
+      autofillView.WebScheme = normalizedScheme;
+      PackageId = autofillView.PackageId;
+
       AutofillTargetId result = new AutofillTargetId()
       {
         PackageName = autofillView.PackageId,
-        WebDomain = autofillView.WebDomain
+        WebDomain = normalizedDomain,
+        WebScheme = normalizedScheme
       };
 
       _log.Log("parsing autofillStructure...");

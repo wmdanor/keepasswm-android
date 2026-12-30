@@ -1770,6 +1770,10 @@ public class KP2AKeyboard extends InputMethodService
                                     String value = items.get(item).value;
                                     String taskName = value.substring("KP2ASPECIAL_".length());
                                     startKp2aIntent.putExtra("KP2A_APPTASK", taskName);
+                                    String ipcToken = getApplicationContext().getSharedPreferences("kp2a_internal_ipc", android.content.Context.MODE_PRIVATE).getString("token", null);
+                                    if (ipcToken != null) {
+                                        startKp2aIntent.putExtra("KP2A_INTERNAL_IPC_TOKEN", ipcToken);
+                                    }
                                     if (taskName.equals("SearchUrlTask")) {
                                         startKp2aIntent.putExtra("UrlToSearch", "androidapp://" + clientPackageName);
                                     }

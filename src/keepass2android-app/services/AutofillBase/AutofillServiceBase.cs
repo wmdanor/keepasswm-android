@@ -173,6 +173,12 @@ namespace keepass2android.services.AutofillBase
           callback.OnFailure(Util.GetErrorMessage(e));
           return;
         }
+        catch (System.Security.SecurityException e)
+        {
+          Log.Warn(CommonUtil.Tag, "Security exception handling request");
+          callback.OnFailure(Util.GetErrorMessage(e));
+          return;
+        }
 
 
         InlineSuggestionsRequest inlineSuggestionsRequest = null;
@@ -226,7 +232,7 @@ namespace keepass2android.services.AutofillBase
 
           {
             if (query.WebDomain != null)
-              AddQueryDataset(query.WebDomain,
+              AddQueryDataset(query.WebOrigin,
                   query.WebDomain, query.PackageName, autofillIds, responseBuilder, !hasEntryDataset,
                   query.IncompatiblePackageAndDomain
                       ? DisplayWarning.FillDomainInUntrustedApp
@@ -245,7 +251,7 @@ namespace keepass2android.services.AutofillBase
           if (PreferenceManager.GetDefaultSharedPreferences(this)
               .GetBoolean(GetString(Resource.String.OfferSaveCredentials_key), true))
           {
-            if (!CompatBrowsers.Contains(parser.PackageId))
+            if (!CompatBrowsers.Contains(query.PackageName))
             {
               var saveType = parser.AutofillFields.SaveType;
               var saveInfoBuilder = new SaveInfo.Builder(saveType, parser.AutofillFields.GetAutofillIds());
@@ -438,8 +444,8 @@ namespace keepass2android.services.AutofillBase
         return false;
       if (!isManual)
       {
-        var isQueryDisabled = IsQueryDisabled(query.DomainOrPackage);
-        if (isQueryDisabled)
+        if (IsQueryDisabled(query.DomainOrPackage)
+            || (!string.IsNullOrEmpty(query.WebDomain) && IsQueryDisabled(query.WebDomain)))
           return false;
       }
       return true;
@@ -499,7 +505,11 @@ namespace keepass2android.services.AutofillBase
         }
         catch (Java.Lang.SecurityException)
         {
-          Kp2aLog.Log("Ignoring earlier screen with several web domains");
+          Kp2aLog.Log("Ignoring earlier screen with invalid autofill domain or scheme");
+        }
+        catch (System.Security.SecurityException)
+        {
+          Kp2aLog.Log("Ignoring earlier screen with invalid autofill domain or scheme");
         }
       }
       return null;
