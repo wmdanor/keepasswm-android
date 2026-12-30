@@ -1656,10 +1656,34 @@ namespace Kp2aModern.Tests
       {
       }
 
+      public int StreamLoadCount { get; private set; }
+      public int PreloadedAdoptCount { get; private set; }
+
       public Database LoadDatabase(IOConnectionInfo ioc, MemoryStream data, CompositeKey key, IKp2aStatusLogger logger,
-        IDatabaseFormat format, bool makeCurrent, IDatabaseModificationWatcher watcher, bool replaceOnly = false)
+        IDatabaseFormat format, bool makeCurrent, IDatabaseModificationWatcher watcher, bool replaceOnly = false,
+        KeePassLib.PwDatabase? preloadedDatabase = null)
       {
-        var opened = Database.Open(data, key);
+        Database candidate;
+        if (preloadedDatabase is Database preloaded)
+        {
+          preloaded.Ioc = ioc;
+          preloaded.DatabaseFormat = format;
+          candidate = preloaded;
+        }
+        else
+        {
+          StreamLoadCount++;
+          var opened = Database.Open(data, key);
+          candidate = new Database
+          {
+            Ioc = ioc,
+            DatabaseFormat = format,
+            Lines = opened.Lines,
+            DeletedLines = opened.DeletedLines,
+            MasterKey = key,
+            MasterKeyChanged = opened.MasterKeyChanged,
+          };
+        }
         BeforeReplacingDatabase();
         watcher.BeforeModifyDatabases();
         try
@@ -1667,14 +1691,9 @@ namespace Kp2aModern.Tests
           AfterCacheWriteBeforeReplacingDatabase();
           if (replaceOnly && IsLocked)
             throw new InvalidOperationException("The database was closed while it was loaded again.");
-          return Database = new Database
-          {
-            Ioc = ioc,
-            Lines = opened.Lines,
-            DeletedLines = opened.DeletedLines,
-            MasterKey = key,
-            MasterKeyChanged = opened.MasterKeyChanged,
-          };
+          if (preloadedDatabase != null)
+            PreloadedAdoptCount++;
+          return Database = candidate;
         }
         finally
         {

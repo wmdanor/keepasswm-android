@@ -432,4 +432,21 @@
     <string name="modern_folder_picker_current">current</string>
     <string name="modern_folder_vault_root">Vault Root</string>
     <string name="modern_delete_aborted_changed">Vault changed while confirming. Please review and try again.</string>
+
+    <!-- Standardized Date & Card Expiry Fields -->
+    <string name="modern_date_pick_action">Pick</string>
+    <string name="modern_date_clear_action">Clear</string>
+    <string name="modern_date_set_action">Set</string>
+    <string name="modern_date_select_hint">Select date (YYYY-MM-DD)</string>
+    <string name="modern_year_month_select_hint">Select month &amp; year</string>
+    <string name="modern_year_month_picker_title">Select Month &amp; Year</string>
+    <string name="modern_year_month_month_label">Month</string>
+    <string name="modern_year_month_year_label">Year</string>
+    <string name="modern_date_expired_badge">Expired</string>
+    <string name="modern_date_unformatted_badge">Unformatted</string>
+    <string name="modern_date_legacy_notice">Legacy value preserved until edited</string>
+    <string name="modern_field_type_date">Date (YYYY-MM-DD)</string>
+    <string name="modern_field_type_year_month">Card Expiry (MM/YY)</string>
+    <string name="modern_field_default_date_hint">YYYY-MM-DD (optional)</string>
+    <string name="modern_field_default_year_month_hint">YYYY-MM (optional)</string>
 </resources>

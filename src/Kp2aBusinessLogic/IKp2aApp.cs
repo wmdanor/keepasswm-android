@@ -71,7 +71,8 @@ namespace keepass2android
     /// </summary>
     Database LoadDatabase(IOConnectionInfo ioConnectionInfo, MemoryStream memoryStream, CompositeKey compKey,
         IKp2aStatusLogger statusLogger, IDatabaseFormat databaseFormat, bool makeCurrent,
-        IDatabaseModificationWatcher modificationWatcher, bool replaceOnly = false);
+        IDatabaseModificationWatcher modificationWatcher, bool replaceOnly = false,
+        PwDatabase? preloadedDatabase = null);
 
 
     HashSet<PwGroup> DirtyGroups { get; }

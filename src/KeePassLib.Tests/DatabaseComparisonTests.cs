@@ -1010,5 +1010,118 @@ namespace KeePassLibTests
         Assert.True(DatabaseComparison.ContainsAllChanges(phone, serverAfterDesktop));
       }
     }
+
+    [Fact]
+    public void PreloadedPwDatabase_RealKdbx4_OpenParityAndSingleDecryptMerge()
+    {
+      var key = new CompositeKey();
+      key.AddUserKey(new KcpPassword("kdf-dedup-test-pass"));
+
+      // Build base vault with two entries (one to be deleted locally, one edited on both devices)
+      var sharedEntry = new PwEntry(true, true);
+      sharedEntry.Strings.Set(PwDefs.TitleField, new ProtectedString(false, "Shared"));
+      sharedEntry.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, "v1"));
+      sharedEntry.LastModificationTime = new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc);
+
+      var toDelete = new PwEntry(true, true);
+      toDelete.Strings.Set(PwDefs.TitleField, new ProtectedString(false, "ToDelete"));
+      toDelete.LastModificationTime = new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc);
+
+      var localDb = new PwDatabase();
+      localDb.New(new IOConnectionInfo { Path = "vault.kdbx" }, key, "vault");
+      localDb.RootGroup.AddEntry(sharedEntry, true);
+      localDb.RootGroup.AddEntry(toDelete, true);
+
+      // Clone to remote, add a remote entry, edit shared entry on remote, serialize as real KDBX4
+      PwDatabase remoteSource = Copy(localDb);
+      remoteSource.MasterKey = key;
+      var remoteAdded = new PwEntry(true, true);
+      remoteAdded.Strings.Set(PwDefs.TitleField, new ProtectedString(false, "FromDesktop"));
+      remoteAdded.LastModificationTime = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+      remoteSource.RootGroup.AddEntry(remoteAdded, true);
+
+      PwEntry remoteShared = Find(remoteSource, sharedEntry);
+      remoteShared.CreateBackup(remoteSource);
+      remoteShared.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, "v2-desktop"));
+      remoteShared.LastModificationTime = new DateTime(2026, 12, 21, 12, 5, 0, DateTimeKind.Utc);
+
+      byte[] remoteKdbxBytes;
+      using (var ms = new MemoryStream())
+      {
+        remoteSource.Save(ms, null);
+        remoteKdbxBytes = ms.ToArray();
+      }
+
+      // Open remote KDBX4 once via PwDatabase.Open (exact path used by Database.OpenOtherVersion)
+      var format = new CountingKdbxTestFormat();
+      var ioc = IOConnectionInfo.FromPath("remote://vault.kdbx");
+      var preloadedRemote = new PwDatabase();
+      preloadedRemote.Open(new MemoryStream(remoteKdbxBytes), "vault", ioc.CloneDeep(), key, null, format);
+
+      // Verify full PwDatabase.Open metadata parity required for fast-forward adoption
+      Assert.Equal(1, format.DecryptCount);
+      Assert.True(preloadedRemote.IsOpen);
+      Assert.False(preloadedRemote.Modified);
+      Assert.NotNull(preloadedRemote.HashOfFileOnDisk);
+      Assert.NotEmpty(preloadedRemote.HashOfFileOnDisk);
+      Assert.Equal(preloadedRemote.HashOfFileOnDisk, preloadedRemote.HashOfLastIO);
+      Assert.Equal(ioc.Path, preloadedRemote.IOConnectionInfo.Path);
+      Assert.False(DatabaseComparison.ContainsAllChanges(localDb, preloadedRemote));
+      Assert.True(DatabaseComparison.ContainsAllChanges(preloadedRemote, localDb));
+
+      // Now simulate local concurrent delete (tombstone) + local edit, then merge directly from preloadedRemote
+      localDb.RootGroup.Entries.Remove(toDelete);
+      localDb.DeletedObjects.Add(new PwDeletedObject(toDelete.Uuid, new DateTime(2026, 12, 21, 13, 0, 0, DateTimeKind.Utc)));
+
+      PwEntry localShared = Find(localDb, sharedEntry);
+      localShared.CreateBackup(localDb);
+      localShared.Strings.Set(PwDefs.PasswordField, new ProtectedString(true, "v2-phone"));
+      localShared.LastModificationTime = new DateTime(2026, 12, 21, 12, 1, 0, DateTimeKind.Utc);
+
+      Assert.False(DatabaseComparison.ContainsAllChanges(preloadedRemote, localDb));
+
+      // Merge directly from already-decrypted preloadedRemote (zero extra KDF decryptions!) and close it
+      MasterKeyUtil.Merge(localDb, preloadedRemote, ownKeyWinsTie: false);
+      preloadedRemote.Close();
+
+      Assert.Equal(1, format.DecryptCount);
+      Assert.False(preloadedRemote.IsOpen);
+      // Merged localDb retains remote addition, desktop newer edit, history backup, and local deletion tombstone
+      Assert.NotNull(localDb.RootGroup.FindEntry(remoteAdded.Uuid, true));
+      Assert.Null(localDb.RootGroup.FindEntry(toDelete.Uuid, true));
+      Assert.Contains(localDb.DeletedObjects, d => d.Uuid.Equals(toDelete.Uuid));
+      PwEntry mergedShared = Find(localDb, sharedEntry);
+      Assert.Equal("v2-desktop", mergedShared.Strings.ReadSafe(PwDefs.PasswordField));
+      Assert.Contains(mergedShared.History, h => h.Strings.ReadSafe(PwDefs.PasswordField) == "v2-phone");
+    }
+
+    private sealed class CountingKdbxTestFormat : IDatabaseFormat
+    {
+      public int DecryptCount { get; private set; }
+      public byte[] HashOfLastStream { get; private set; }
+      public bool CanWrite => true;
+      public string SuccessMessage => null;
+      public bool CanHaveEntriesInRootGroup => true;
+      public bool CanHaveMultipleAttachments => true;
+      public bool CanHaveCustomFields => true;
+      public bool HasDefaultUsername => true;
+      public bool HasDatabaseName => true;
+      public bool SupportsAttachmentKeys => true;
+      public bool SupportsTags => true;
+      public bool SupportsOverrideUrl => true;
+      public bool CanRecycle => true;
+      public bool SupportsTemplates => true;
+
+      public void PopulateDatabaseFromStream(PwDatabase db, Stream s, KeePassLib.Interfaces.IStatusLogger slLogger)
+      {
+        DecryptCount++;
+        var kdbx = new KdbxFile(db);
+        kdbx.Load(s, KdbxFormat.Default, slLogger);
+        HashOfLastStream = kdbx.HashOfFileOnDisk;
+        s.Close();
+      }
+
+      public void Save(PwDatabase kpDatabase, Stream stream) => kpDatabase.Save(stream, null);
+    }
   }
 }

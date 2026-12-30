@@ -216,6 +216,43 @@ namespace keepass2android
     }
 
     /// <summary>
+    /// Adopts an already-decrypted <see cref="PwDatabase"/> (for example, produced by
+    /// <see cref="NeedsMergeWith"/> during a fast-forward sync pull) without running KDF decryption
+    /// a second time. Mirrors <see cref="LoadData"/> post-load initialization.
+    /// </summary>
+    public void LoadPreloadedData(IKp2aApp app, IOConnectionInfo iocInfo, PwDatabase preloadedDatabase, CompositeKey compositeKey, IKp2aStatusLogger status, IDatabaseFormat databaseFormat)
+    {
+      if (preloadedDatabase == null)
+        throw new ArgumentNullException(nameof(preloadedDatabase));
+      if (!preloadedDatabase.IsOpen || preloadedDatabase.RootGroup == null)
+        throw new InvalidOperationException("Preloaded database is not open.");
+      if (compositeKey != null && !ReferenceEquals(preloadedDatabase.MasterKey, compositeKey))
+        throw new InvalidOperationException("Preloaded database master key does not match requested key.");
+
+      IFileStorage fileStorage = _app.GetFileStorage(iocInfo);
+      Kp2aLog.Log("LoadPreloadedData: GetCurrentFileVersion");
+      var fileVersion = fileStorage.GetCurrentFileVersionFast(iocInfo);
+
+      if (preloadedDatabase.IOConnectionInfo == null || !preloadedDatabase.IOConnectionInfo.IsSameFileAs(iocInfo))
+        throw new InvalidOperationException("Preloaded database IOConnectionInfo does not match target IOC.");
+      preloadedDatabase.Modified = false;
+      LastFileVersion = fileVersion;
+
+      status.UpdateSubMessage("");
+
+      Root = preloadedDatabase.RootGroup;
+      PopulateGlobals(Root);
+
+      KpDatabase = preloadedDatabase;
+      SearchHelper = new SearchDbHelper(app);
+
+      _databaseFormat = databaseFormat;
+      _hasTotpEntries = null;
+
+      CanWrite = databaseFormat.CanWrite && !fileStorage.IsReadOnly(iocInfo);
+    }
+
+    /// <summary>
     /// Indicates whether it is possible to make changes to this database
     /// </summary>
     public bool CanWrite { get; set; }
@@ -339,7 +376,10 @@ namespace keepass2android
         PwDatabase other = OpenOtherVersion(data.ToArray(), OtherVersion.MasterKey);
         //the user has to confirm by entering it that this key is used again
         if (!OtherVersion.IsMasterKeyEntered && MasterKeyUtil.UsesKeyOf(KpDatabase, other, ownKeyWinsTie))
+        {
+          other.Close();
           throw;
+        }
         return other;
       }
     }
@@ -347,10 +387,11 @@ namespace keepass2android
     private PwDatabase OpenOtherVersion(byte[] data, CompositeKey masterKey)
     {
       PwDatabase other = new PwDatabase();
-      other.New(new IOConnectionInfo(), masterKey, _app.GetFileStorage(Ioc).GetFilenameWithoutPathAndExt(Ioc));
-      other.MemoryProtection = KpDatabase.MemoryProtection.CloneDeep();
-      other.MasterKey = masterKey;
-      DatabaseFormat.PopulateDatabaseFromStream(other, new MemoryStream(data), null);
+      string filename = _app.GetFileStorage(Ioc).GetFilenameWithoutPathAndExt(Ioc);
+      IDatabaseFormat format = DatabaseFormat is KdbxDatabaseFormat kdbxFormat
+          ? new KdbxDatabaseFormat(kdbxFormat.Format)
+          : DatabaseFormat;
+      other.Open(new MemoryStream(data), filename, Ioc.CloneDeep(), masterKey, null, format);
       return other;
     }
 
@@ -365,14 +406,41 @@ namespace keepass2android
 
     public bool NeedsMergeWith(Stream otherVersion, bool hasOwnVersion, out SyncDiffSnapshot remoteSnapshot)
     {
+      PwDatabase? preloadedRemoteDb = null;
+      try
+      {
+        return NeedsMergeWith(otherVersion, hasOwnVersion, out remoteSnapshot, out preloadedRemoteDb);
+      }
+      finally
+      {
+        preloadedRemoteDb?.Close();
+      }
+    }
+
+    /// <summary>
+    /// Decrypts <paramref name="otherVersion"/> once, checks whether a merge is required, captures
+    /// the diff snapshot, and returns the already-decrypted <paramref name="preloadedRemoteDb"/> so
+    /// callers can adopt it (fast-forward pull) or merge directly from it without running KDF twice.
+    /// Caller owns <paramref name="preloadedRemoteDb"/> and must close it unless adopted.
+    /// </summary>
+    public bool NeedsMergeWith(
+        Stream otherVersion,
+        bool hasOwnVersion,
+        out SyncDiffSnapshot remoteSnapshot,
+        out PwDatabase? preloadedRemoteDb)
+    {
+      preloadedRemoteDb = null;
       PwDatabase? other = null;
       try
       {
         other = OpenOtherVersion(otherVersion);
         bool localProtectTitle = KpDatabase?.MemoryProtection?.ProtectTitle == true;
         remoteSnapshot = CaptureSyncDiffSnapshot(other, forceProtectTitle: localProtectTitle);
-        return other.MasterKey != KpDatabase.MasterKey
-               || (hasOwnVersion && !DatabaseComparison.ContainsAllChanges(other, KpDatabase));
+        bool needsMerge = other.MasterKey != KpDatabase.MasterKey
+            || (hasOwnVersion && !DatabaseComparison.ContainsAllChanges(other, KpDatabase));
+        preloadedRemoteDb = other;
+        other = null;
+        return needsMerge;
       }
       finally
       {
@@ -387,8 +455,24 @@ namespace keepass2android
     /// </summary>
     public void MergeOtherVersion(Stream otherVersion, bool ownKeyWinsTie = false)
     {
+      PwDatabase? other = null;
+      try
+      {
+        other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+        MergeOtherVersion(other, ownKeyWinsTie);
+      }
+      finally
+      {
+        other?.Close();
+      }
+    }
+
+    public void MergeOtherVersion(PwDatabase other, bool ownKeyWinsTie = false)
+    {
+      if (other == null)
+        throw new ArgumentNullException(nameof(other));
+
       CompositeKey ownKey = KpDatabase.MasterKey;
-      PwDatabase other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
       MasterKeyUtil.Merge(KpDatabase, other, ownKeyWinsTie);
       if (KpDatabase.MasterKey != ownKey)
         OtherVersion.RememberMasterKey(ownKey);
@@ -405,9 +489,28 @@ namespace keepass2android
         bool ownKeyWinsTie,
         out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
     {
+      PwDatabase? other = null;
+      try
+      {
+        other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
+        MergeOtherVersion(other, ownKeyWinsTie, out shadowResult);
+      }
+      finally
+      {
+        other?.Close();
+      }
+    }
+
+    public void MergeOtherVersion(
+        PwDatabase other,
+        bool ownKeyWinsTie,
+        out KeePassLib.KeepasswmCore.ShadowComparisonResult? shadowResult)
+    {
+      if (other == null)
+        throw new ArgumentNullException(nameof(other));
+
       shadowResult = null;
       CompositeKey ownKey = KpDatabase.MasterKey;
-      PwDatabase other = OpenOtherVersion(otherVersion, ownKeyWinsTie);
 
       KeePassLib.KeepasswmCore.PreMergeSnapshot? pre = null;
       try

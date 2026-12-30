@@ -1357,18 +1357,30 @@ namespace Kp2aModern.Tests
       }
 
       public Database LoadDatabase(IOConnectionInfo ioc, MemoryStream data, CompositeKey key, IKp2aStatusLogger logger,
-        IDatabaseFormat format, bool makeCurrent, IDatabaseModificationWatcher watcher, bool replaceOnly = false)
+        IDatabaseFormat format, bool makeCurrent, IDatabaseModificationWatcher watcher, bool replaceOnly = false,
+        KeePassLib.PwDatabase? preloadedDatabase = null)
       {
-        var opened = Database.Open(data, key);
+        Database candidate;
+        if (preloadedDatabase is Database preloaded)
+        {
+          preloaded.Ioc = ioc;
+          preloaded.DatabaseFormat = format;
+          candidate = preloaded;
+        }
+        else
+        {
+          var opened = Database.Open(data, key);
+          candidate = new Database
+          {
+            Ioc = ioc, Lines = opened.Lines, MasterKey = key, MasterKeyChanged = opened.MasterKeyChanged
+          };
+        }
         watcher.BeforeModifyDatabases();
         try
         {
           if (replaceOnly && IsLocked)
             throw new InvalidOperationException("The database was closed while it was loaded again.");
-          return Database = new Database
-          {
-            Ioc = ioc, Lines = opened.Lines, MasterKey = key, MasterKeyChanged = opened.MasterKeyChanged
-          };
+          return Database = candidate;
         }
         finally
         {
