@@ -23,6 +23,7 @@
     <Compile Include="..\Kp2aBusinessLogic\Io\IAuthoritativeRemoteHashStorage.cs" Link="Sync\IAuthoritativeRemoteHashStorage.cs" />
     <Compile Include="..\Kp2aBusinessLogic\Io\IFileStorage.cs" Link="Sync\IFileStorage.cs" />
     <Compile Include="..\Kp2aBusinessLogic\Io\OfflineSwitchableFileStorage.cs" Link="Sync\OfflineSwitchableFileStorage.cs" />
+    <Compile Include="..\Kp2aBusinessLogic\Io\SyncOperationWaiter.cs" Link="Sync\SyncOperationWaiter.cs" />
     <Compile Include="..\Kp2aBusinessLogic\UiStringKey.cs" Link="Sync\UiStringKey.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\BackgroundSaveCoordinator.cs" Link="Sync\BackgroundSaveCoordinator.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\OtherVersionState.cs" Link="Sync\OtherVersionState.cs" />

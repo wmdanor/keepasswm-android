@@ -93,6 +93,7 @@ namespace keepass2android.modern.Core
           if (_entries.TryGetValue(hashedKey!, out var entry))
           {
             ClearSensitiveFieldsLocked(entry);
+            entry.IsSyncing = false;
             entry.SyncStartedAfterLastScrub = false;
             entry.ScrubSequence = seq;
           }
@@ -109,6 +110,7 @@ namespace keepass2android.modern.Core
           foreach (var entry in _entries.Values)
           {
             ClearSensitiveFieldsLocked(entry);
+            entry.IsSyncing = false;
             entry.SyncStartedAfterLastScrub = false;
             entry.ScrubSequence = seq;
           }
@@ -309,6 +311,24 @@ namespace keepass2android.modern.Core
         entry.IsSyncing = false;
         entry.LastUpdatedLocal = nowLocal;
         return wasSyncing;
+      }
+    }
+
+    public bool ReportAllSyncsCanceled(DateTime nowLocal)
+    {
+      lock (_syncLock)
+      {
+        bool anyChanged = false;
+        foreach (var entry in _entries.Values)
+        {
+          if (entry.IsSyncing)
+          {
+            entry.IsSyncing = false;
+            entry.LastUpdatedLocal = nowLocal;
+            anyChanged = true;
+          }
+        }
+        return anyChanged;
       }
     }
 

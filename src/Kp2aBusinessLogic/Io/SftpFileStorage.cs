@@ -352,7 +352,11 @@ namespace keepass2android.Io
       if (!KpwmSyncUriHelper.TryExtractVaultName(path, out string vaultName, out string? err))
         throw new ArgumentException(err ?? "Invalid sync vault filename.");
 
-      var cts = new System.Threading.CancellationTokenSource(timeout);
+      if (Java.Lang.Thread.Interrupted())
+        throw new Java.Lang.InterruptedException("Sync operation interrupted.");
+
+      var cts = new System.Threading.CancellationTokenSource();
+      var done = new System.Threading.ManualResetEventSlim(false);
       var connectCancel = new Keepass2android.Javafilestorage.SshExecCancelToken();
       Keepass2android.Javafilestorage.SshExecSession? activeSession = null;
       bool resultClaimed = false;
@@ -406,11 +410,24 @@ namespace keepass2android.Io
             try { session.Close(); } catch { }
             try { session.Dispose(); } catch { }
           }
+          try { done.Set(); } catch { }
         }
       });
 
       try
       {
+        SyncWaitOutcome waitOutcome = SyncOperationWaiter.Wait(
+            done,
+            timeout,
+            consumeThreadInterrupt: () => Java.Lang.Thread.Interrupted(),
+            isInteractivePromptActive: () => allowInteractivePrompt && connectCancel.IsPromptActive,
+            onCancel: () => cts.Cancel());
+
+        if (waitOutcome == SyncWaitOutcome.Interrupted)
+          throw new Java.Lang.InterruptedException("Sync operation interrupted.");
+        if (waitOutcome == SyncWaitOutcome.TimedOut)
+          throw new TimeoutException("Sync server operation timed out.");
+
         T result = opTask.GetAwaiter().GetResult();
         resultClaimed = true;
         return result;
@@ -422,9 +439,9 @@ namespace keepass2android.Io
         try { cts.Cancel(); } catch { }
         throw new Java.Lang.InterruptedException("Sync operation interrupted.");
       }
-      catch (Exception e) when (cts.IsCancellationRequested)
+      catch (Java.Lang.InterruptedException)
       {
-        throw new TimeoutException("Sync server operation timed out.", e);
+        throw;
       }
       catch (Java.Lang.Exception e)
       {
@@ -446,6 +463,7 @@ namespace keepass2android.Io
               }
               try { connectCancel.Cancel(); } catch { }
               try { connectCancel.Dispose(); } catch { }
+              try { done.Dispose(); } catch { }
               try { cts.Dispose(); } catch { }
             },
             TaskContinuationOptions.ExecuteSynchronously);

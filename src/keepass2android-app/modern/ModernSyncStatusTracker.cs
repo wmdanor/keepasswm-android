@@ -169,6 +169,12 @@ namespace keepass2android.modern
         NotifyChanged();
     }
 
+    public static void ReportAllSyncsCanceled()
+    {
+      if (Store.ReportAllSyncsCanceled(DateTime.Now))
+        NotifyChanged();
+    }
+
     public static SyncErrorKind GetRecordedErrorKind(Database? db)
     {
       return Store.GetRecordedErrorKind(GetKey(db?.Ioc));
@@ -244,7 +250,16 @@ namespace keepass2android.modern
       if (db.SynchronizationRunning)
         return true;
 
-      return Store.IsSyncing(GetKey(db.Ioc));
+      bool isCachedStorage = false;
+      try
+      {
+        isCachedStorage = db.Ioc != null && App.Kp2a.GetFileStorage(db.Ioc) is CachingFileStorage;
+      }
+      catch
+      {
+      }
+
+      return !isCachedStorage && Store.IsSyncing(GetKey(db.Ioc));
     }
 
     public static ModernSyncSnapshot GetEffectiveSnapshot(Database? db)

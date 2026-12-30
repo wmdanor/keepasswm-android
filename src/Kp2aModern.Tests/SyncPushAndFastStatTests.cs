@@ -90,6 +90,136 @@ namespace Kp2aModern.Tests
     }
 
     [Fact]
+    public void DeferredPushStatTracker_RemembersLatestIgnoredHashAndTriggersFollowUpAfterSync()
+    {
+      const string hashA = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+      const string hashB = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+      const string hashC = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+
+      var tracker = new DeferredPushStatTracker();
+
+      // Two remote changes arrive while an older sync is still running; latest hash wins.
+      tracker.RecordIgnoredWhileSyncing(remoteExists: true, hashB, isInitialStat: false);
+      tracker.RecordIgnoredWhileSyncing(remoteExists: true, hashC, isInitialStat: false);
+
+      // Still syncing -> do not consume yet.
+      Assert.False(tracker.TryConsumeFollowUp(hashA, isSyncing: true, out _));
+
+      // Active sync finished on older baseline hashA -> follow-up triggers for hashC and clears state.
+      Assert.True(tracker.TryConsumeFollowUp(hashA, isSyncing: false, out PendingRemoteStat pending));
+      Assert.True(pending.Exists);
+      Assert.Equal(hashC, pending.Sha256Hex);
+
+      // Consumed once -> no duplicate follow-up.
+      Assert.False(tracker.TryConsumeFollowUp(hashA, isSyncing: false, out _));
+
+      // If the active sync already pulled hashC, no follow-up is needed.
+      tracker.RecordIgnoredWhileSyncing(remoteExists: true, hashC, isInitialStat: false);
+      Assert.False(tracker.TryConsumeFollowUp(hashC.ToLowerInvariant(), isSyncing: false, out _));
+
+      // Remote deletion arriving mid-sync (non-initial) triggers follow-up when baseline exists.
+      tracker.RecordIgnoredWhileSyncing(remoteExists: false, null, isInitialStat: true);
+      Assert.False(tracker.TryConsumeFollowUp(hashC, isSyncing: false, out _));
+
+      tracker.RecordIgnoredWhileSyncing(remoteExists: false, null, isInitialStat: false);
+      Assert.True(tracker.TryConsumeFollowUp(hashC, isSyncing: false, out PendingRemoteStat deleted));
+      Assert.False(deleted.Exists);
+      Assert.Null(deleted.Sha256Hex);
+
+      // Explicit Clear() (e.g. manual user sync Cancel or Stop) suppresses any deferred follow-up.
+      tracker.RecordIgnoredWhileSyncing(remoteExists: true, hashB, isInitialStat: false);
+      tracker.Clear();
+      Assert.False(tracker.TryConsumeFollowUp(hashA, isSyncing: false, out _));
+    }
+
+    [Fact]
+    public void IsForegroundPushAllowed_RespectsSyncInBackgroundOfflineConnectivityAndWifiOnly()
+    {
+      Assert.True(SyncPushBackoffPolicy.IsForegroundPushAllowed(
+          isOfflineMode: false, syncInBackgroundEnabled: true, hasNetworkConnectivity: true, wifiOnlyEnabled: false, isAllowedNetwork: false));
+      Assert.False(SyncPushBackoffPolicy.IsForegroundPushAllowed(
+          isOfflineMode: false, syncInBackgroundEnabled: false, hasNetworkConnectivity: true, wifiOnlyEnabled: false, isAllowedNetwork: true));
+      Assert.False(SyncPushBackoffPolicy.IsForegroundPushAllowed(
+          isOfflineMode: true, syncInBackgroundEnabled: true, hasNetworkConnectivity: true, wifiOnlyEnabled: false, isAllowedNetwork: true));
+      Assert.False(SyncPushBackoffPolicy.IsForegroundPushAllowed(
+          isOfflineMode: false, syncInBackgroundEnabled: true, hasNetworkConnectivity: false, wifiOnlyEnabled: false, isAllowedNetwork: true));
+      Assert.False(SyncPushBackoffPolicy.IsForegroundPushAllowed(
+          isOfflineMode: false, syncInBackgroundEnabled: true, hasNetworkConnectivity: true, wifiOnlyEnabled: true, isAllowedNetwork: false));
+      Assert.True(SyncPushBackoffPolicy.IsForegroundPushAllowed(
+          isOfflineMode: false, syncInBackgroundEnabled: true, hasNetworkConnectivity: true, wifiOnlyEnabled: true, isAllowedNetwork: true));
+    }
+
+    [Fact]
+    public void SyncOperationWaiter_RespectsThreadInterruptAndExcludesInteractivePromptTime()
+    {
+      // 1. Thread interrupt cancels promptly before timeout.
+      using (var neverDone = new ManualResetEventSlim(false))
+      {
+        int polls = 0;
+        bool canceled = false;
+        long fakeClock = 0;
+        SyncWaitOutcome outcome = SyncOperationWaiter.Wait(
+            neverDone,
+            TimeSpan.FromSeconds(30),
+            consumeThreadInterrupt: () => ++polls >= 2,
+            isInteractivePromptActive: () => false,
+            onCancel: () => canceled = true,
+            getMonotonicMs: () => fakeClock += 100,
+            pollIntervalMs: 5);
+
+        Assert.Equal(SyncWaitOutcome.Interrupted, outcome);
+        Assert.True(canceled);
+      }
+
+      // 2. Host-key prompt active for 45s (longer than 30s timeout) does NOT time out; completes after prompt ends.
+      using (var done = new ManualResetEventSlim(false))
+      {
+        int clockCalls = 0;
+        bool canceled = false;
+        bool promptActive = true;
+        SyncWaitOutcome outcome = SyncOperationWaiter.Wait(
+            done,
+            TimeSpan.FromSeconds(30),
+            consumeThreadInterrupt: () => false,
+            isInteractivePromptActive: () => promptActive,
+            onCancel: () => canceled = true,
+            getMonotonicMs: () =>
+            {
+              clockCalls++;
+              if (clockCalls == 5)
+              {
+                // 45 seconds spent reviewing host-key fingerprint -> user accepts and op finishes!
+                promptActive = false;
+                done.Set();
+              }
+              return clockCalls * 15_000L;
+            },
+            pollIntervalMs: 5);
+
+        Assert.Equal(SyncWaitOutcome.Completed, outcome);
+        Assert.False(canceled);
+      }
+
+      // 3. Stalled server without interactive prompt times out and cancels.
+      using (var stalled = new ManualResetEventSlim(false))
+      {
+        long fakeClock = 0;
+        bool canceled = false;
+        SyncWaitOutcome outcome = SyncOperationWaiter.Wait(
+            stalled,
+            TimeSpan.FromSeconds(30),
+            consumeThreadInterrupt: () => false,
+            isInteractivePromptActive: () => false,
+            onCancel: () => canceled = true,
+            getMonotonicMs: () => fakeClock += 15_000L,
+            pollIntervalMs: 5);
+
+        Assert.Equal(SyncWaitOutcome.TimedOut, outcome);
+        Assert.True(canceled);
+      }
+    }
+
+    [Fact]
     public void SynchronizeCachedDatabase_FastStatMatchesBaseHash_SkipsFullDownload()
     {
       var server = FastStatServer.Create();
