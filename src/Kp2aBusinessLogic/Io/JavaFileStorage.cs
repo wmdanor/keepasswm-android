@@ -50,7 +50,7 @@ namespace keepass2android.Io
       _app = app;
     }
 
-    public void Delete(IOConnectionInfo ioc)
+    public virtual void Delete(IOConnectionInfo ioc)
     {
       try
       {
@@ -82,7 +82,7 @@ namespace keepass2android.Io
 
     }
 
-    public string GetCurrentFileVersionFast(IOConnectionInfo ioc)
+    public virtual string GetCurrentFileVersionFast(IOConnectionInfo ioc)
     {
       try
       {
@@ -94,7 +94,7 @@ namespace keepass2android.Io
       }
     }
 
-    public Stream OpenFileForRead(IOConnectionInfo ioc)
+    public virtual Stream OpenFileForRead(IOConnectionInfo ioc)
     {
       try
       {
@@ -224,7 +224,7 @@ namespace keepass2android.Io
       return false;
     }
 
-    public void CreateDirectory(IOConnectionInfo ioc, string newDirName)
+    public virtual void CreateDirectory(IOConnectionInfo ioc, string newDirName)
     {
       try
       {
@@ -240,7 +240,7 @@ namespace keepass2android.Io
       }
     }
 
-    public IEnumerable<FileDescription> ListContents(IOConnectionInfo ioc)
+    public virtual IEnumerable<FileDescription> ListContents(IOConnectionInfo ioc)
     {
       try
       {
@@ -273,7 +273,7 @@ namespace keepass2android.Io
       };
     }
 
-    public FileDescription GetFileDescription(IOConnectionInfo ioc)
+    public virtual FileDescription GetFileDescription(IOConnectionInfo ioc)
     {
       try
       {

@@ -515,8 +515,26 @@ namespace keepass2android.Io
       return remoteData;
     }
 
+    public bool TryGetRemoteSha256Fast(IOConnectionInfo ioc, out string remoteSha256Hex, out bool exists)
+    {
+      if (_cachedStorage.SupportsAuthoritativeRemoteHash(ioc))
+        return _cachedStorage.TryGetAuthoritativeRemoteSha256(ioc, out remoteSha256Hex, out exists);
+
+      remoteSha256Hex = null;
+      exists = false;
+      return false;
+    }
+
     private string CalculateHash(IOConnectionInfo ioc)
     {
+      if (TryGetRemoteSha256Fast(ioc, out string fastHash, out bool exists))
+      {
+        if (!exists)
+          throw new FileNotFoundException("Remote vault not found.");
+        if (!string.IsNullOrEmpty(fastHash))
+          return fastHash;
+      }
+
       string hash;
       GetRemoteDataAndHash(ioc, out hash);
       return hash;
@@ -979,6 +997,44 @@ namespace keepass2android.Io
     {
       lock (CacheLock)
         return File.Exists(VersionFilePath(ioc)) ? GetLocalVersionHash(ioc) : null;
+    }
+
+    public bool TryGetVersionHashes(IOConnectionInfo ioc, out string localHash, out string baseHash)
+    {
+      localHash = string.Empty;
+      baseHash = string.Empty;
+      if (ioc == null)
+        return false;
+
+      lock (CacheLock)
+      {
+        string versionPath = VersionFilePath(ioc);
+        string basePath = BaseVersionFilePath(ioc);
+        if (!File.Exists(CachedFilePath(ioc)) || !File.Exists(versionPath) || !File.Exists(basePath))
+          return false;
+
+        localHash = File.ReadAllText(versionPath);
+        baseHash = File.ReadAllText(basePath);
+        return true;
+      }
+    }
+
+    public bool HasUnmergedCopies(IOConnectionInfo ioc)
+    {
+      if (ioc == null)
+        return false;
+
+      try
+      {
+        lock (CacheLock)
+        {
+          return GetUnmergedCopies(ioc).Length > 0;
+        }
+      }
+      catch
+      {
+        return false;
+      }
     }
 
     public bool HasLocalChanges(IOConnectionInfo ioc)

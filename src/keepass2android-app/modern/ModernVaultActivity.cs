@@ -126,6 +126,13 @@ namespace keepass2android.modern
     private ModernEntryDetailRenderer? _tabletDetailRenderer;
     private BroadcastReceiver? _dataReceiver;
     private Dialog? _activeVaultActionDialog;
+    private bool _isActivityResumed;
+    private bool _hasDeferredOfflineSync;
+    private readonly ModernSyncPushController _syncPushController = new ModernSyncPushController();
+#if !NoNet
+    private VaultNetworkCallback? _networkCallback;
+    private Java.Lang.Runnable? _networkRestoreRetryRunnable;
+#endif
 
     private NavigationBarView? _navBar;
     private RecyclerView _recyclerView = null!;
@@ -169,9 +176,8 @@ namespace keepass2android.modern
     private LinearLayout? _detailHost;
 
     // Tools generator views
-    private bool _genPassphraseMode;
-    private int _genPasswordLen = 20;
-    private int _genWordCount = 6;
+    private readonly ToolsGeneratorState _genState = new ToolsGeneratorState();
+    private bool _suppressGenSliderEvents;
     private string _generatedSecret = string.Empty;
     private TextView _genPreview = null!;
     private TextView _genStrength = null!;
@@ -811,13 +817,13 @@ namespace keepass2android.modern
     {
       _btnGenRandom.Click += (s, e) =>
       {
-        _genPassphraseMode = false;
+        _genState.SetMode(passphraseMode: false);
         ConfigureGeneratorControls();
         RegenerateSecret();
       };
       _btnGenPassphrase.Click += (s, e) =>
       {
-        _genPassphraseMode = true;
+        _genState.SetMode(passphraseMode: true);
         ConfigureGeneratorControls();
         RegenerateSecret();
       };
@@ -833,13 +839,10 @@ namespace keepass2android.modern
 
       _genSlider.ProgressChanged += (s, e) =>
       {
-        if (_genPassphraseMode)
-          _genWordCount = Math.Clamp(3 + e.Progress, 3, 12);
-        else
-          _genPasswordLen = Math.Clamp(8 + e.Progress, 8, 48);
+        if (_suppressGenSliderEvents || !_genState.OnSliderProgressChanged(e.Progress, e.FromUser))
+          return;
         UpdateGeneratorLabel();
-        if (e.FromUser)
-          RegenerateSecret();
+        RegenerateSecret();
       };
       _chkGenUpper.CheckedChange += (s, e) => RegenerateSecret();
       _chkGenDigits.CheckedChange += (s, e) => RegenerateSecret();
@@ -851,38 +854,67 @@ namespace keepass2android.modern
 
     private void ConfigureGeneratorControls()
     {
-      if (_genPassphraseMode)
+      _suppressGenSliderEvents = true;
+      try
       {
-        _genSlider.Max = 9; // 3..12 words
-        _genSlider.Progress = Math.Clamp(_genWordCount - 3, 0, 9);
-        _chkGenUpper.Text = "Title Case";
-        _chkGenDigits.Text = "Add Number";
-        _chkGenSymbols.Visibility = ViewStates.Gone;
+        _genSlider.Max = _genState.SliderMax;
+        _genSlider.Progress = _genState.SliderProgress;
+      }
+      finally
+      {
+        _suppressGenSliderEvents = false;
+      }
+
+      ApplyGeneratorModeButtonStyle(_btnGenRandom, _genState.IsRandomButtonActive);
+      ApplyGeneratorModeButtonStyle(_btnGenPassphrase, _genState.IsPassphraseButtonActive);
+
+      _chkGenUpper.Text = _genState.UpperOptionLabel;
+      _chkGenDigits.Text = _genState.DigitsOptionLabel;
+      _chkGenSymbols.Visibility = _genState.ShowSymbolsOption ? ViewStates.Visible : ViewStates.Gone;
+      UpdateGeneratorLabel();
+    }
+
+    private void ApplyGeneratorModeButtonStyle(Button btn, bool active)
+    {
+      btn.Selected = active;
+      var textColor = ModernUiWidgets.ColorToken(
+          this,
+          active ? Resource.Color.modern_on_accent_soft : Resource.Color.modern_text_primary);
+      btn.SetTextColor(textColor);
+
+      if (btn is Google.Android.Material.Button.MaterialButton materialBtn)
+      {
+        var bgColor = ModernUiWidgets.ColorToken(
+            this,
+            active ? Resource.Color.modern_accent_soft : Resource.Color.modern_bg_surface);
+        var strokeColor = ModernUiWidgets.ColorToken(
+            this,
+            active ? Resource.Color.modern_icon_tile_border : Resource.Color.modern_border_subtle);
+        materialBtn.BackgroundTintList = Android.Content.Res.ColorStateList.ValueOf(bgColor);
+        materialBtn.StrokeColor = Android.Content.Res.ColorStateList.ValueOf(strokeColor);
+        materialBtn.StrokeWidth = ModernUiWidgets.Dp(this, 1);
       }
       else
       {
-        _genSlider.Max = 40; // 8..48 chars
-        _genSlider.Progress = Math.Clamp(_genPasswordLen - 8, 0, 40);
-        _chkGenUpper.Text = "A-Z";
-        _chkGenDigits.Text = "0-9";
-        _chkGenSymbols.Visibility = ViewStates.Visible;
+        btn.SetBackgroundResource(active
+            ? Resource.Drawable.modern_btn_tonal_bg
+            : Resource.Drawable.modern_btn_outlined_bg);
       }
-      UpdateGeneratorLabel();
     }
 
     private void UpdateGeneratorLabel()
     {
-      _genLengthLabel.Text = _genPassphraseMode ? $"{_genWordCount} words" : $"{_genPasswordLen} chars";
+      _genLengthLabel.Text = _genState.LengthLabel;
     }
 
     private void RegenerateSecret()
     {
       PasswordStrengthResult strength;
-      if (_genPassphraseMode)
+      if (_genState.IsPassphraseMode)
       {
         var opts = new PassphraseOptions
         {
-          WordCount = _genWordCount,
+          WordCount = _genState.WordCount,
           WordCase = _chkGenUpper.Checked ? PassphraseWordCase.TitleCase : PassphraseWordCase.Lowercase,
           IncludeNumber = _chkGenDigits.Checked,
           Separator = "-"
@@ -893,7 +925,7 @@ namespace keepass2android.modern
       else
       {
         _generatedSecret = PassphraseGeneratorEngine.GenerateRandomPassword(
-            _genPasswordLen,
+            _genState.PasswordLength,
             includeLower: true,
             includeUpper: _chkGenUpper.Checked,
             includeDigits: _chkGenDigits.Checked,
@@ -1102,6 +1134,8 @@ namespace keepass2android.modern
         return;
       }
 
+      _isActivityResumed = !App.Kp2a.QuickLocked;
+
       App.Kp2a.MessagePresenter = new ChainedSnackbarPresenter(FindViewById(Resource.Id.main_content));
       if (_searchInput.IsFocused && !IsImeVisible())
       {
@@ -1117,10 +1151,33 @@ namespace keepass2android.modern
       UpdateToolsDiagnosticsFooter();
       SyncAutoCheckToggleState();
       _tabletDetailRenderer?.ResumeLiveUpdates();
+
+      if (_isActivityResumed && !App.Kp2a.QuickLocked)
+      {
+        RegisterNetworkCallback();
+        bool suppressBackgroundResume = ModernSyncStatusTracker.ConsumeSuppressNextResumeAutoSync(App.Kp2a.CurrentDb?.Ioc);
+        TryTriggerAutoSync(AutoSyncTriggerReason.Resume, suppressBackgroundResume: suppressBackgroundResume);
+        StartForegroundSyncPushIfEligible();
+        if (App.Kp2a.OpenDatabases.Skip(1).Any()
+            && !App.Kp2a.OfflineMode
+            && _activeVaultActionDialog?.IsShowing != true
+            && HasActiveNetworkConnectivity())
+        {
+          new SyncUtil(this).TryStartPendingSyncs(excludeDatabase: App.Kp2a.CurrentDb);
+        }
+      }
+      else
+      {
+        _syncPushController.Stop();
+      }
     }
 
     protected override void OnPause()
     {
+      _isActivityResumed = false;
+      _syncPushController.Stop();
+      CancelNetworkRestoreRetry();
+      UnregisterNetworkCallback();
       ModernSyncStatusTracker.StatusChanged -= OnSyncStatusChanged;
       MergeShadowStatsService.StatsChanged -= OnMergeShadowStatsChanged;
       StopSyncAnimator();
@@ -1131,6 +1188,10 @@ namespace keepass2android.modern
 
     protected override void OnDestroy()
     {
+      _isActivityResumed = false;
+      _syncPushController.Dispose();
+      CancelNetworkRestoreRetry();
+      UnregisterNetworkCallback();
       CancelAutoUpdateCheck();
       try { _activeVaultActionDialog?.Dismiss(); } catch { }
       _activeVaultActionDialog = null;
@@ -1300,9 +1361,15 @@ namespace keepass2android.modern
       {
         if (intent?.Action == Intents.DatabaseLocked)
         {
+          _activity._isActivityResumed = false;
+          _activity._hasDeferredOfflineSync = false;
+          _activity._syncPushController.Stop();
+          _activity.CancelNetworkRestoreRetry();
+          _activity.UnregisterNetworkCallback();
           _activity.DismissActiveVaultActionDialog();
           _activity._tabletDetailRenderer?.ScrubSensitiveState();
           _activity.ClearVaultCache();
+          ModernSyncStatusTracker.ScrubSensitiveState();
           return;
         }
 
@@ -1311,6 +1378,398 @@ namespace keepass2android.modern
         {
           _activity.RebuildVaultData();
         }
+      }
+    }
+
+    private void RegisterNetworkCallback()
+    {
+#if !NoNet
+      if (_networkCallback != null)
+        return;
+      if (!OperatingSystem.IsAndroidVersionAtLeast(24))
+        return;
+      if (!_isActivityResumed || IsFinishing || IsDestroyed || !App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked)
+        return;
+      if (ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) != Permission.Granted)
+        return;
+
+      try
+      {
+        var cm = GetSystemService(ConnectivityService) as Android.Net.ConnectivityManager;
+        if (cm == null)
+          return;
+
+        Android.Net.Network? active = cm.ActiveNetwork;
+        Android.Net.NetworkCapabilities? caps = active != null ? cm.GetNetworkCapabilities(active) : null;
+        bool initiallyUsable = active != null && caps != null && caps.HasCapability(Android.Net.NetCapability.Internet);
+        long? initialHandle = initiallyUsable ? active!.NetworkHandle : (long?)null;
+
+        var callback = new VaultNetworkCallback(this, initiallyUsable, initialHandle);
+        cm.RegisterDefaultNetworkCallback(callback);
+        _networkCallback = callback;
+      }
+      catch (Exception ex)
+      {
+        Kp2aLog.Log("Network callback registration skipped: " + ex.GetType().Name);
+      }
+#endif
+    }
+
+    private void UnregisterNetworkCallback()
+    {
+#if !NoNet
+      var callback = _networkCallback;
+      _networkCallback = null;
+      if (callback == null)
+        return;
+
+      callback.MarkUnregistered();
+      try
+      {
+        var cm = GetSystemService(ConnectivityService) as Android.Net.ConnectivityManager;
+        cm?.UnregisterNetworkCallback(callback);
+      }
+      catch
+      {
+      }
+      // Do not synchronously Dispose() callback here: ConnectivityManager.UnregisterNetworkCallback
+      // does not wait for already-queued ConnectivityThread callbacks to drain, so eagerly tearing
+      // down the JNI peer can throw ObjectDisposedException or NotSupportedException on
+      // ConnectivityThread. VaultNetworkCallback holds only a WeakReference to the activity, so
+      // ART/Mono GC safely collects it once ConnectivityManager drops its Java reference.
+#endif
+    }
+
+    private void CancelNetworkRestoreRetry()
+    {
+#if !NoNet
+      var runnable = _networkRestoreRetryRunnable;
+      _networkRestoreRetryRunnable = null;
+      if (runnable == null)
+        return;
+
+      try
+      {
+        App.Kp2a.UiThreadHandler.RemoveCallbacks(runnable);
+      }
+      catch
+      {
+      }
+
+      try
+      {
+        runnable.Dispose();
+      }
+      catch
+      {
+      }
+#endif
+    }
+
+    private bool HasActiveNetworkConnectivity()
+    {
+#if !NoNet
+      if (ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) != Permission.Granted)
+        return true;
+
+      try
+      {
+        var cm = GetSystemService(ConnectivityService) as Android.Net.ConnectivityManager;
+        if (cm == null)
+          return true;
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(23))
+        {
+          Android.Net.Network? active = cm.ActiveNetwork;
+          if (active == null)
+            return false;
+          Android.Net.NetworkCapabilities? caps = cm.GetNetworkCapabilities(active);
+          if (caps == null)
+            return false;
+          return caps.HasCapability(Android.Net.NetCapability.Internet);
+        }
+      }
+      catch
+      {
+      }
+#endif
+      return true;
+    }
+
+    private bool IsNetworkAllowedForForegroundPush()
+    {
+#if !NoNet
+      if (!HasActiveNetworkConnectivity())
+        return false;
+
+      try
+      {
+        var prefs = AndroidX.Preference.PreferenceManager.GetDefaultSharedPreferences(this);
+        if (prefs != null && prefs.GetBoolean("BackgroundSyncWifiOnly", false))
+        {
+          return ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) == Permission.Granted
+              && NetworkUtils.IsAllowedNetwork(App.Context, SSIDManagerActivity.LoadSSIDS(App.Context));
+        }
+      }
+      catch
+      {
+        return false;
+      }
+      return true;
+#else
+      return false;
+#endif
+    }
+
+    private void StartForegroundSyncPushIfEligible()
+    {
+      _syncPushController.StartIfEligible(
+          this,
+          App.Kp2a.CurrentDb,
+          isActivityResumed: () => _isActivityResumed && !IsFinishing && !IsDestroyed,
+          isNetworkAllowed: IsNetworkAllowedForForegroundPush);
+    }
+
+#if !NoNet
+    private bool HasNetworkInternetCapability(Android.Net.Network network)
+    {
+      if (ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) != Permission.Granted)
+        return false;
+
+      try
+      {
+        var cm = GetSystemService(ConnectivityService) as Android.Net.ConnectivityManager;
+        Android.Net.NetworkCapabilities? caps = cm?.GetNetworkCapabilities(network);
+        return caps != null && caps.HasCapability(Android.Net.NetCapability.Internet);
+      }
+      catch
+      {
+        return false;
+      }
+    }
+
+    private void ScheduleNetworkRestoredSync()
+    {
+      RunOnUiThread(() =>
+      {
+        if (IsFinishing || IsDestroyed || !_isActivityResumed || !App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked)
+          return;
+        TryTriggerAutoSync(AutoSyncTriggerReason.NetworkRestored);
+        StartForegroundSyncPushIfEligible();
+      });
+    }
+
+    private sealed class VaultNetworkCallback : Android.Net.ConnectivityManager.NetworkCallback
+    {
+      private readonly WeakReference<ModernVaultActivity> _activityRef;
+      private readonly NetworkTransitionTracker _transitionTracker;
+      private volatile bool _unregistered;
+
+      public VaultNetworkCallback(ModernVaultActivity activity, bool initiallyUsable, long? initialHandle)
+      {
+        _activityRef = new WeakReference<ModernVaultActivity>(activity);
+        _transitionTracker = new NetworkTransitionTracker(initiallyUsable, initialHandle);
+      }
+
+      public VaultNetworkCallback(IntPtr javaReference, Android.Runtime.JniHandleOwnership transfer)
+        : base(javaReference, transfer)
+      {
+        _activityRef = new WeakReference<ModernVaultActivity>(null!);
+        _transitionTracker = new NetworkTransitionTracker(initiallyUsable: false, initialHandle: null);
+        _unregistered = true;
+      }
+
+      public void MarkUnregistered()
+      {
+        _unregistered = true;
+      }
+
+      private static long GetNetworkId(Android.Net.Network network)
+      {
+        return OperatingSystem.IsAndroidVersionAtLeast(23) ? network.NetworkHandle : network.GetHashCode();
+      }
+
+      public override void OnAvailable(Android.Net.Network network)
+      {
+        if (_unregistered || network == null)
+          return;
+        base.OnAvailable(network);
+
+        if (_activityRef.TryGetTarget(out var activity))
+        {
+          bool hasInternet = activity.HasNetworkInternetCapability(network);
+          if (_transitionTracker.OnNetworkState(GetNetworkId(network), hasInternet))
+          {
+            activity.ScheduleNetworkRestoredSync();
+          }
+        }
+      }
+
+      public override void OnCapabilitiesChanged(Android.Net.Network network, Android.Net.NetworkCapabilities networkCapabilities)
+      {
+        if (_unregistered || network == null || networkCapabilities == null)
+          return;
+        base.OnCapabilitiesChanged(network, networkCapabilities);
+
+        bool hasInternet = networkCapabilities.HasCapability(Android.Net.NetCapability.Internet);
+        if (_activityRef.TryGetTarget(out var activity))
+        {
+          if (_transitionTracker.OnNetworkState(GetNetworkId(network), hasInternet))
+          {
+            activity.ScheduleNetworkRestoredSync();
+          }
+          else if (!hasInternet || !activity.IsNetworkAllowedForForegroundPush())
+          {
+            activity._syncPushController.Stop();
+          }
+        }
+      }
+
+      public override void OnLost(Android.Net.Network network)
+      {
+        if (_unregistered || network == null)
+          return;
+        base.OnLost(network);
+        _transitionTracker.OnNetworkLost(GetNetworkId(network));
+        if (_activityRef.TryGetTarget(out var activity) && !activity.IsNetworkAllowedForForegroundPush())
+        {
+          activity._syncPushController.Stop();
+        }
+      }
+
+      public override void OnUnavailable()
+      {
+        if (_unregistered)
+          return;
+        base.OnUnavailable();
+        _transitionTracker.OnNetworkUnavailable();
+        if (_activityRef.TryGetTarget(out var activity))
+        {
+          activity._syncPushController.Stop();
+        }
+      }
+    }
+#endif
+
+    private void TryTriggerAutoSync(AutoSyncTriggerReason reason, bool suppressBackgroundResume = false)
+    {
+      var db = App.Kp2a.CurrentDb;
+      if (db == null || IsFinishing || IsDestroyed || !_isActivityResumed)
+        return;
+
+      bool unlocked = App.Kp2a.DatabaseIsUnlocked && !App.Kp2a.QuickLocked;
+      var saveStatus = App.Kp2a.SaveCoordinator.GetStatus(db.Ioc);
+      var snapshot = ModernSyncStatusTracker.GetEffectiveSnapshot(db);
+
+      bool isCachedRemoteStorage = false;
+      bool hasLocalChanges = false;
+      bool hasUnmergedCopies = false;
+      try
+      {
+        if (db.Ioc != null && App.Kp2a.GetFileStorage(db.Ioc) is keepass2android.Io.CachingFileStorage cachingStorage)
+        {
+          isCachedRemoteStorage = true;
+          hasLocalChanges = cachingStorage.HasLocalChanges(db.Ioc);
+          hasUnmergedCopies = cachingStorage.HasUnmergedCopies(db.Ioc);
+        }
+      }
+      catch
+      {
+      }
+
+      bool wifiOnlyEnabled = false;
+      bool isAllowedNetwork = true;
+      bool hasNetworkConnectivity = HasActiveNetworkConnectivity();
+#if !NoNet
+      try
+      {
+        var prefs = AndroidX.Preference.PreferenceManager.GetDefaultSharedPreferences(this);
+        if (prefs != null)
+        {
+          wifiOnlyEnabled = prefs.GetBoolean("BackgroundSyncWifiOnly", false);
+          if (wifiOnlyEnabled)
+          {
+            isAllowedNetwork = ContextCompat.CheckSelfPermission(this, Android.Manifest.Permission.AccessNetworkState) == Permission.Granted
+                && NetworkUtils.IsAllowedNetwork(App.Context, SSIDManagerActivity.LoadSSIDS(App.Context));
+          }
+        }
+      }
+      catch
+      {
+      }
+#endif
+
+      bool isDialogOpen = _activeVaultActionDialog?.IsShowing == true;
+
+      AutoSyncTriggerDecision decision = AutoSyncTriggerPolicy.Evaluate(new AutoSyncTriggerInput
+      {
+        Reason = reason,
+        IsDatabaseUnlocked = unlocked,
+        IsEditingOrDialogOpen = isDialogOpen,
+        IsSaving = saveStatus.IsSaving,
+        HasFailedSave = saveStatus.HasFailedSave,
+        IsSyncing = ModernSyncStatusTracker.IsSyncing(db),
+        IsCachedRemoteStorage = isCachedRemoteStorage,
+        IsOfflineMode = App.Kp2a.OfflineMode,
+        SyncInBackgroundEnabled = !suppressBackgroundResume && App.Kp2a.SyncInBackgroundPreference,
+        WifiOnlyEnabled = wifiOnlyEnabled,
+        IsAllowedNetwork = isAllowedNetwork,
+        HasNetworkConnectivity = hasNetworkConnectivity,
+        HasLocalChanges = hasLocalChanges,
+        HasUnmergedCopies = hasUnmergedCopies,
+        HasPendingSync = db.SynchronizationPending,
+        HasDeferredOfflineSync = _hasDeferredOfflineSync,
+        LastSyncFailedDueToNetwork = snapshot.ErrorKind == SyncErrorKind.ServerUnreachable,
+        LastErrorKind = snapshot.ErrorKind,
+        LastSyncAttemptElapsedMs = ModernSyncStatusTracker.GetLastSyncAttemptElapsedMs(db),
+        NowElapsedMs = SystemClock.ElapsedRealtime()
+      });
+
+      if (decision.ShouldDeferUntilNetworkReturns)
+      {
+        _hasDeferredOfflineSync = true;
+        if (hasLocalChanges || hasUnmergedCopies || db.SynchronizationPending)
+        {
+          db.SynchronizationPending = true;
+        }
+#if !NoNet
+        // If connectivity is already back and we only hit the anti-flap debounce window,
+        // schedule a single retry once the debounce expires.
+        if (reason == AutoSyncTriggerReason.NetworkRestored
+            && hasNetworkConnectivity
+            && (!wifiOnlyEnabled || isAllowedNetwork)
+            && _networkRestoreRetryRunnable == null)
+        {
+          var retryRunnable = new Java.Lang.Runnable(() =>
+          {
+            _networkRestoreRetryRunnable = null;
+            if (!IsFinishing && !IsDestroyed && _isActivityResumed && App.Kp2a.DatabaseIsUnlocked && !App.Kp2a.QuickLocked)
+            {
+              TryTriggerAutoSync(AutoSyncTriggerReason.NetworkRestored);
+            }
+          });
+          _networkRestoreRetryRunnable = retryRunnable;
+          App.Kp2a.UiThreadHandler.PostDelayed(retryRunnable, AutoSyncTriggerPolicy.DefaultNetworkRestoreDebounceMs);
+        }
+#endif
+        return;
+      }
+
+      if (decision.Action == AutoSyncAction.RetryFailedSave)
+      {
+        _hasDeferredOfflineSync = false;
+        CancelNetworkRestoreRetry();
+        App.Kp2a.RetryBackgroundSave(db);
+        UpdateSyncIndicator(animateTransitions: true);
+        return;
+      }
+
+      if (decision.Action == AutoSyncAction.StartBackgroundSync)
+      {
+        _hasDeferredOfflineSync = false;
+        CancelNetworkRestoreRetry();
+        new SyncUtil(this).StartSynchronizeDatabase(db, false);
+        UpdateSyncIndicator(animateTransitions: true);
       }
     }
 
@@ -2325,8 +2784,9 @@ namespace keepass2android.modern
           onExportAttachmentClicked: _ => EntryActivity.Launch(this, entry, 0, AppTask),
           onViewAttachmentClicked: _ => EntryActivity.Launch(this, entry, 0, AppTask),
           onSaveAsTemplateClicked: db.CanWrite ? () => ModernTemplateEditorActivity.LaunchFromEntry(this, entry) : null,
-          onRestoreRecycledClicked: db.CanWrite ? () => ShowMoveOrRestoreDialog(db, new List<IStructureItem> { entry }, isRestore: true) : null,
-          onDeletePermanentlyClicked: db.CanWrite ? () => ShowDeleteConfirmationDialog(db, new List<IStructureItem> { entry }) : null);
+          onRestoreRecycledClicked: db.CanWrite ? () => RestoreItemsDialogOrDirect(db, new List<IStructureItem> { entry }) : null,
+          onDeletePermanentlyClicked: db.CanWrite ? () => ShowDeleteConfirmationDialog(db, new List<IStructureItem> { entry }) : null,
+          onMoveRecycledClicked: db.CanWrite ? () => ShowMoveOrRestoreDialog(db, new List<IStructureItem> { entry }, isRestore: false) : null);
       _tabletDetailRenderer.Render(_detailHost);
     }
 
@@ -2344,6 +2804,7 @@ namespace keepass2android.modern
       const int IdEdit = 5;
       const int IdMove = 6;
       const int IdDelete = 7;
+      const int IdRestore = 8;
 
       bool isRecycled = item.Summary.IsRecycled || ModernTemplateDbAdapter.IsRecycled(db, item.Entry);
 
@@ -2359,8 +2820,10 @@ namespace keepass2android.modern
       {
         if (isRecycled)
         {
-          popup.Menu.Add(0, IdMove, 4, Resource.String.modern_restore_ellipsis);
-          popup.Menu.Add(0, IdDelete, 5, Resource.String.modern_delete_permanently);
+          bool hasDirectRestore = ModernVaultActions.ResolvePreviousParentGroup(db, item.Entry) != null;
+          popup.Menu.Add(0, IdRestore, 4, hasDirectRestore ? Resource.String.modern_restore : Resource.String.modern_restore_ellipsis);
+          popup.Menu.Add(0, IdMove, 5, Resource.String.modern_move_ellipsis);
+          popup.Menu.Add(0, IdDelete, 6, Resource.String.modern_delete_permanently);
         }
         else
         {
@@ -2400,8 +2863,11 @@ namespace keepass2android.modern
           case IdEdit:
             EntryEditActivity.Launch(this, item.Entry, new NullTask());
             break;
+          case IdRestore:
+            RestoreItemsDialogOrDirect(db, new List<IStructureItem> { item.Entry });
+            break;
           case IdMove:
-            ShowMoveOrRestoreDialog(db, new List<IStructureItem> { item.Entry }, isRestore: isRecycled);
+            ShowMoveOrRestoreDialog(db, new List<IStructureItem> { item.Entry }, isRestore: false);
             break;
           case IdDelete:
             ShowDeleteConfirmationDialog(db, new List<IStructureItem> { item.Entry });
@@ -2417,18 +2883,33 @@ namespace keepass2android.modern
       if (db == null || !db.CanWrite)
         return;
 
-      DeleteActionMode deleteMode = ModernVaultActions.ResolveDeleteMode(db, new List<IStructureItem> { group });
+      bool isRecycled = ModernTemplateDbAdapter.IsRecycled(db, group);
       var popup = new PopupMenu(this, anchor);
-      popup.Menu.Add(0, 1, 0, Resource.String.menu_edit);
-      popup.Menu.Add(0, 2, 1, Resource.String.menu_move);
-      popup.Menu.Add(0, 3, 2,
-          deleteMode == DeleteActionMode.MoveToRecycleBin
-              ? Resource.String.modern_move_to_trash
-              : Resource.String.modern_delete_permanently);
+      if (isRecycled)
+      {
+        bool hasDirectRestore = ModernVaultActions.ResolvePreviousParentGroup(db, group) != null;
+        popup.Menu.Add(0, 4, 0, hasDirectRestore ? Resource.String.modern_restore : Resource.String.modern_restore_ellipsis);
+        popup.Menu.Add(0, 2, 1, Resource.String.modern_move_ellipsis);
+        popup.Menu.Add(0, 3, 2, Resource.String.modern_delete_permanently);
+      }
+      else
+      {
+        DeleteActionMode deleteMode = ModernVaultActions.ResolveDeleteMode(db, new List<IStructureItem> { group });
+        popup.Menu.Add(0, 1, 0, Resource.String.menu_edit);
+        popup.Menu.Add(0, 2, 1, Resource.String.menu_move);
+        popup.Menu.Add(0, 3, 2,
+            deleteMode == DeleteActionMode.MoveToRecycleBin
+                ? Resource.String.modern_move_to_trash
+                : Resource.String.modern_delete_permanently);
+      }
       popup.MenuItemClick += (s, args) =>
       {
         if (args.Item.ItemId == 1)
           GroupEditActivity.Launch(this, group.ParentGroup ?? db.Root, group);
+        else if (args.Item.ItemId == 4)
+        {
+          RestoreItemsDialogOrDirect(db, new List<IStructureItem> { group });
+        }
         else if (args.Item.ItemId == 2)
         {
           ShowMoveOrRestoreDialog(db, new List<IStructureItem> { group }, isRestore: false);
@@ -2568,7 +3049,10 @@ namespace keepass2android.modern
               _itemsChipTemplateIdOrName = null;
               _selectedDetailUuid = null;
               _entryAdapter.ClearSelection();
+              _hasDeferredOfflineSync = false;
               RebuildVaultData();
+              TryTriggerAutoSync(AutoSyncTriggerReason.Resume);
+              StartForegroundSyncPushIfEligible();
             }
             else
             {
@@ -2701,6 +3185,13 @@ namespace keepass2android.modern
       if (IsFinishing || IsDestroyed)
         return;
       UpdateSyncIndicator(animateTransitions: true);
+      if (_isActivityResumed
+          && App.Kp2a.DatabaseIsUnlocked
+          && !App.Kp2a.QuickLocked
+          && _lastRenderedSyncState == ModernSyncState.Synced)
+      {
+        StartForegroundSyncPushIfEligible();
+      }
     }
 
     private void UpdateSyncIndicator(bool animateTransitions)
@@ -2754,7 +3245,9 @@ namespace keepass2android.modern
       AndroidX.Core.Widget.ImageViewCompat.SetImageTintList(
           _syncIcon,
           Android.Content.Res.ColorStateList.ValueOf(new Color(ContextCompat.GetColor(this, iconTintRes))));
-      _syncButton.ContentDescription = GetString(descRes);
+      _syncButton.ContentDescription = !string.IsNullOrWhiteSpace(snapshot.DetailedStatusTitle)
+          ? snapshot.DetailedStatusTitle
+          : GetString(descRes);
 
       if (badgeColorRes.HasValue)
       {
@@ -2846,7 +3339,7 @@ namespace keepass2android.modern
     private void ShowSyncStatusDialog()
     {
       var db = App.Kp2a.CurrentDb;
-      if (db == null)
+      if (db == null || !App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked)
         return;
 
       var snapshot = ModernSyncStatusTracker.GetEffectiveSnapshot(db);
@@ -2854,53 +3347,69 @@ namespace keepass2android.modern
       if (snapshot.SaveFailed && snapshot.SaveChangesLost)
       {
         lines.Add(GetString(Resource.String.modern_sync_state_save_failed));
-        if (!string.IsNullOrWhiteSpace(snapshot.LastMessage))
-          lines.Add(snapshot.LastMessage!);
+        string saveFailedDetail = SyncStatusEvaluator.SanitizeStatusMessage(snapshot.LastMessage);
+        if (!string.IsNullOrWhiteSpace(saveFailedDetail))
+          lines.Add(saveFailedDetail);
         lines.Add(string.Empty);
         lines.Add(GetString(Resource.String.modern_sync_state_save_lost));
-        if (!string.IsNullOrWhiteSpace(snapshot.LostChangesMessage))
-          lines.Add(snapshot.LostChangesMessage!);
+        string lostDetail = SyncStatusEvaluator.SanitizeStatusMessage(snapshot.LostChangesMessage);
+        if (!string.IsNullOrWhiteSpace(lostDetail))
+          lines.Add(lostDetail);
       }
       else
       {
-        string stateLine;
-        if (snapshot.SaveChangesLost)
+        string stateTitle = !string.IsNullOrWhiteSpace(snapshot.DetailedStatusTitle)
+            ? snapshot.DetailedStatusTitle
+            : GetString(Resource.String.modern_sync_state_idle);
+        lines.Add(stateTitle);
+
+        if (snapshot.LastSyncedLocal.HasValue)
         {
-          stateLine = GetString(Resource.String.modern_sync_state_save_lost);
-        }
-        else if (snapshot.SaveFailed)
-        {
-          stateLine = GetString(Resource.String.modern_sync_state_save_failed);
-        }
-        else if (snapshot.IsSaving)
-        {
-          stateLine = GetString(Resource.String.modern_sync_state_saving);
-        }
-        else
-        {
-          stateLine = snapshot.State switch
+          string syncedTs = snapshot.LastSyncedLocal.Value.ToString("g", System.Globalization.CultureInfo.CurrentUICulture);
+          lines.Add(GetString(Resource.String.modern_sync_last_synced, syncedTs));
+          if (snapshot.LastUpdatedLocal.HasValue
+              && snapshot.LastUpdatedLocal.Value > snapshot.LastSyncedLocal.Value.AddSeconds(1))
           {
-            ModernSyncState.Syncing => GetString(Resource.String.modern_sync_state_syncing),
-            ModernSyncState.Synced => GetString(Resource.String.modern_sync_state_synced),
-            ModernSyncState.OutOfSync => GetString(Resource.String.modern_sync_state_out_of_sync),
-            ModernSyncState.Error => GetString(Resource.String.modern_sync_state_error),
-            _ => GetString(Resource.String.modern_sync_state_idle)
-          };
+            string checkedTs = snapshot.LastUpdatedLocal.Value.ToString("g", System.Globalization.CultureInfo.CurrentUICulture);
+            lines.Add(GetString(Resource.String.modern_sync_last_updated, checkedTs));
+          }
+        }
+        else if (snapshot.LastUpdatedLocal.HasValue)
+        {
+          string checkedTs = snapshot.LastUpdatedLocal.Value.ToString("g", System.Globalization.CultureInfo.CurrentUICulture);
+          lines.Add(GetString(Resource.String.modern_sync_last_updated, checkedTs));
         }
 
-        lines.Add(stateLine);
-        if (snapshot.LastUpdatedLocal.HasValue)
+        if (snapshot.LocalChanged
+            && (snapshot.DetailedStatus == DetailedSyncStatus.ServerUnreachable
+                || snapshot.DetailedStatus == DetailedSyncStatus.ServerFileMissing
+                || snapshot.DetailedStatus == DetailedSyncStatus.SignInRefused
+                || snapshot.DetailedStatus == DetailedSyncStatus.Error))
         {
-          string ts = snapshot.LastUpdatedLocal.Value.ToString("g", System.Globalization.CultureInfo.CurrentUICulture);
-          lines.Add(GetString(Resource.String.modern_sync_last_updated, ts));
+          lines.Add(GetString(Resource.String.modern_sync_local_waiting_note));
         }
-        string? detailMessage = snapshot.SaveChangesLost && !snapshot.SaveFailed
+
+        string? rawDetail = snapshot.SaveChangesLost && !snapshot.SaveFailed
             ? (snapshot.LostChangesMessage ?? snapshot.LastMessage)
             : snapshot.LastMessage;
-        if (!string.IsNullOrWhiteSpace(detailMessage))
+        string detailMessage = SyncStatusEvaluator.SanitizeStatusMessage(rawDetail);
+        if (!string.IsNullOrWhiteSpace(detailMessage)
+            && !string.Equals(detailMessage, stateTitle, StringComparison.OrdinalIgnoreCase))
         {
           lines.Add(string.Empty);
-          lines.Add(detailMessage!);
+          lines.Add(detailMessage);
+        }
+
+        if (snapshot.LastChangeSummary != null
+            && snapshot.LastChangeSummary.HasChanges
+            && snapshot.DetailedStatus != DetailedSyncStatus.Syncing)
+        {
+          lines.Add(string.Empty);
+          lines.Add(snapshot.LastChangeSummary.FormatHeader());
+          foreach (string changeLine in snapshot.LastChangeSummary.FormatLines())
+          {
+            lines.Add(changeLine);
+          }
         }
       }
 
@@ -2918,15 +3427,22 @@ namespace keepass2android.modern
           .SetMessage(string.Join("\n", lines))
           .SetNegativeButton(Android.Resource.String.Ok, (s, e) => { });
 
+      bool CanActOnDialogDb() =>
+          !IsFinishing && !IsDestroyed && App.Kp2a.DatabaseIsUnlocked && !App.Kp2a.QuickLocked && App.Kp2a.CurrentDb == db;
+
       if (snapshot.SaveFailed && snapshot.SaveChangesLost)
       {
         builder.SetNeutralButton(Resource.String.modern_save_lost_dismiss, (s, e) =>
         {
+          if (!CanActOnDialogDb())
+            return;
           App.Kp2a.SaveCoordinator.AcknowledgeLostChanges(db.Ioc);
           UpdateSyncIndicator(animateTransitions: false);
         });
         builder.SetPositiveButton(Resource.String.modern_save_retry, (s, e) =>
         {
+          if (!CanActOnDialogDb())
+            return;
           App.Kp2a.RetryBackgroundSave(db);
           UpdateSyncIndicator(animateTransitions: true);
         });
@@ -2935,13 +3451,20 @@ namespace keepass2android.modern
       {
         if (ModernSftpVaultBridge.IsSftpSupported && !snapshot.IsSaving && !snapshot.SaveFailed && !snapshot.SaveChangesLost && snapshot.State != ModernSyncState.Syncing)
         {
-          builder.SetNeutralButton(Resource.String.modern_sftp_bootstrap_short, (s, e) => ShowSftpVaultBootstrapDialog());
+          builder.SetNeutralButton(Resource.String.modern_sftp_bootstrap_short, (s, e) =>
+          {
+            if (!CanActOnDialogDb())
+              return;
+            ShowSftpVaultBootstrapDialog();
+          });
         }
 
         if (snapshot.SaveChangesLost)
         {
           builder.SetPositiveButton(Resource.String.modern_save_lost_dismiss, (s, e) =>
           {
+            if (!CanActOnDialogDb())
+              return;
             App.Kp2a.SaveCoordinator.AcknowledgeLostChanges(db.Ioc);
             UpdateSyncIndicator(animateTransitions: false);
           });
@@ -2950,6 +3473,8 @@ namespace keepass2android.modern
         {
           builder.SetPositiveButton(Resource.String.modern_save_retry, (s, e) =>
           {
+            if (!CanActOnDialogDb())
+              return;
             App.Kp2a.RetryBackgroundSave(db);
             UpdateSyncIndicator(animateTransitions: true);
           });
@@ -2962,6 +3487,8 @@ namespace keepass2android.modern
         {
           builder.SetPositiveButton(Resource.String.modern_sync_cancel, (s, e) =>
           {
+            if (!CanActOnDialogDb())
+              return;
             App.Kp2a.CancelBackgroundOperations();
             ModernSyncStatusTracker.ReportSyncCanceled(db);
             UpdateSyncIndicator(animateTransitions: false);
@@ -2969,11 +3496,20 @@ namespace keepass2android.modern
         }
         else
         {
-          builder.SetPositiveButton(Resource.String.modern_sync_now, (s, e) => SyncCurrentVault());
+          builder.SetPositiveButton(Resource.String.modern_sync_now, (s, e) =>
+          {
+            if (!CanActOnDialogDb())
+              return;
+            SyncCurrentVault();
+          });
         }
       }
 
-      builder.Show();
+      DismissActiveVaultActionDialog();
+      var dialog = builder.Create();
+      Util.MakeSecureDialog(dialog, this);
+      _activeVaultActionDialog = dialog;
+      dialog.Show();
     }
 
     private void ShowSftpVaultBootstrapDialog()
@@ -3008,6 +3544,23 @@ namespace keepass2android.modern
         return lbl;
       }
 
+      AddLabel(Resource.String.modern_sftp_transport_label);
+      var transportSpinner = new Spinner(this);
+      ModernUiWidgets.StyleSpinner(
+          this,
+          transportSpinner,
+          new[]
+          {
+            GetString(Resource.String.modern_sftp_transport_sftp),
+            GetString(Resource.String.modern_sftp_transport_kpwm_sync)
+          });
+      bool initialIsKpwmSync = string.Equals(
+          existing.Transport,
+          KeePassLib.KeepasswmCore.KpwmSyncUriHelper.TransportKpwmSyncV1,
+          StringComparison.Ordinal);
+      transportSpinner.SetSelection(initialIsKpwmSync ? 1 : 0);
+      root.AddView(transportSpinner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+
       AddLabel(Resource.String.modern_sftp_host_label);
       var hostEdit = ModernUiWidgets.CreateInputBox(this, existing.Host, GetString(Resource.String.modern_sftp_host_hint), textSizeSp: 14f);
       hostEdit.InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextVariationUri;
@@ -3023,10 +3576,21 @@ namespace keepass2android.modern
       userEdit.InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextFlagNoSuggestions;
       root.AddView(userEdit);
 
-      AddLabel(Resource.String.modern_sftp_path_label);
-      var pathEdit = ModernUiWidgets.CreateInputBox(this, existing.RemotePath, GetString(Resource.String.modern_sftp_path_hint), textSizeSp: 14f);
+      var pathLabel = AddLabel(initialIsKpwmSync ? Resource.String.modern_sftp_vault_name_label : Resource.String.modern_sftp_path_label);
+      var pathEdit = ModernUiWidgets.CreateInputBox(
+          this,
+          existing.RemotePath,
+          GetString(initialIsKpwmSync ? Resource.String.modern_sftp_vault_name_hint : Resource.String.modern_sftp_path_hint),
+          textSizeSp: 14f);
       pathEdit.InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextVariationUri;
       root.AddView(pathEdit);
+
+      transportSpinner.ItemSelected += (s, e) =>
+      {
+        bool useKpwmSync = e.Position == 1;
+        pathLabel.Text = GetString(useKpwmSync ? Resource.String.modern_sftp_vault_name_label : Resource.String.modern_sftp_path_label);
+        pathEdit.Hint = GetString(useKpwmSync ? Resource.String.modern_sftp_vault_name_hint : Resource.String.modern_sftp_path_hint);
+      };
 
       AddLabel(Resource.String.modern_sftp_key_label);
       var keySpinner = new Spinner(this);
@@ -3070,6 +3634,7 @@ namespace keepass2android.modern
           string chosenSelector = (idx >= 0 && idx < keyOptions.Count)
               ? keyOptions[idx].Selector
               : ModernSftpVaultKeyHelper.AutoSelector;
+          bool useKpwmSync = transportSpinner.SelectedItemPosition == 1;
 
           var cfg = new SftpBootstrapConfig
           {
@@ -3080,7 +3645,8 @@ namespace keepass2android.modern
             ConnectTimeoutSec = existing.ConnectTimeoutSec,
             KeySelector = chosenSelector,
             KexAlgorithms = existing.KexAlgorithms,
-            ServerHostKeyAlgorithms = existing.ServerHostKeyAlgorithms
+            ServerHostKeyAlgorithms = existing.ServerHostKeyAlgorithms,
+            Transport = useKpwmSync ? KeePassLib.KeepasswmCore.KpwmSyncUriHelper.TransportKpwmSyncV1 : null
           };
 
           if (!ModernSftpVaultBridge.TryBootstrapCurrentDatabaseToSftp(this, db, cfg, out string? error))
@@ -3090,7 +3656,11 @@ namespace keepass2android.modern
           }
 
           dialog.Dismiss();
-          App.Kp2a.ShowMessage(this, GetString(Resource.String.modern_sftp_linked_notice), MessageSeverity.Info);
+          _syncPushController.Stop();
+          App.Kp2a.ShowMessage(
+              this,
+              GetString(useKpwmSync ? Resource.String.modern_sftp_kpwm_sync_linked_notice : Resource.String.modern_sftp_linked_notice),
+              MessageSeverity.Info);
           UpdateSyncIndicator(animateTransitions: false);
           SyncCurrentVault();
         };
@@ -3163,9 +3733,14 @@ namespace keepass2android.modern
 
     private void LockVault()
     {
+      _isActivityResumed = false;
+      _hasDeferredOfflineSync = false;
+      CancelNetworkRestoreRetry();
+      UnregisterNetworkCallback();
       DismissActiveVaultActionDialog();
       _tabletDetailRenderer?.ScrubSensitiveState();
       ClearVaultCache();
+      ModernSyncStatusTracker.ScrubSensitiveState();
       App.Kp2a.Lock();
       Finish();
     }
@@ -3241,6 +3816,21 @@ namespace keepass2android.modern
       new BlockingOperationStarter(App.Kp2a, moveOp).Run();
     }
 
+    private void RestoreItemsDialogOrDirect(Database db, List<IStructureItem> items, bool clearSelectionOnSuccess = false)
+    {
+      DismissActiveVaultActionDialog();
+      _activeVaultActionDialog = ModernVaultActions.RestoreItemsOrShowPicker(
+          this,
+          db,
+          items,
+          (success, message, targetGroup) =>
+          {
+            if (success && clearSelectionOnSuccess)
+              _entryAdapter.ClearSelection();
+            RebuildVaultData();
+          });
+    }
+
     private void ShowMoveOrRestoreDialog(Database db, List<IStructureItem> items, bool isRestore, bool clearSelectionOnSuccess = false)
     {
       try { _activeVaultActionDialog?.Dismiss(); } catch { }
@@ -3297,7 +3887,14 @@ namespace keepass2android.modern
       if (db == null || entries.Count == 0)
         return;
 
-      ShowMoveOrRestoreDialog(db, entries, isRestore: IsViewingRecycleBin(), clearSelectionOnSuccess: true);
+      if (IsViewingRecycleBin())
+      {
+        RestoreItemsDialogOrDirect(db, entries, clearSelectionOnSuccess: true);
+      }
+      else
+      {
+        ShowMoveOrRestoreDialog(db, entries, isRestore: false, clearSelectionOnSuccess: true);
+      }
     }
 
     private void DeleteSelectedEntries()

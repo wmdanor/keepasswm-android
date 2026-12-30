@@ -40,9 +40,21 @@ final class SftpUriCodec {
 	static final String SCHEME = "sftp";
 	static final String SCHEME_PREFIX = SCHEME + "://";
 	static final int DEFAULT_PORT = 22;
+	static final String TRANSPORT_OPTION_NAME = "transport";
+	static final String TRANSPORT_SFTP = "sftp";
+	static final String TRANSPORT_KPWM_SYNC_V1 = "kpwm-sync-v1";
 	private static final String UTF_8 = StandardCharsets.UTF_8.name();
 
 	private SftpUriCodec() {
+	}
+
+	static void validateTransportOption(String key, String value) {
+		if (!TRANSPORT_OPTION_NAME.equals(key)) {
+			throw new IllegalArgumentException("SFTP transport option key must be lowercase");
+		}
+		if (!TRANSPORT_SFTP.equals(value) && !TRANSPORT_KPWM_SYNC_V1.equals(value)) {
+			throw new IllegalArgumentException("Unsupported SFTP transport option");
+		}
 	}
 
 	static final class ParsedUri {
@@ -275,6 +287,9 @@ final class SftpUriCodec {
 			if (value != null) {
 				rejectControlChars(value, "SFTP option value");
 			}
+			if (TRANSPORT_OPTION_NAME.equalsIgnoreCase(key)) {
+				validateTransportOption(key, value);
+			}
 			if (first) {
 				uri.append("?");
 				first = false;
@@ -294,6 +309,7 @@ final class SftpUriCodec {
 			return options;
 		}
 
+		boolean sawTransport = false;
 		String[] parts = rawQuery.split("&");
 		for (String p : parts) {
 			if (p.isEmpty()) {
@@ -305,10 +321,20 @@ final class SftpUriCodec {
 				String value = decodeUrlComponent(p.substring(sepIdx + 1), "SFTP option value");
 				rejectControlChars(key, "SFTP option key");
 				rejectControlChars(value, "SFTP option value");
+				if (TRANSPORT_OPTION_NAME.equalsIgnoreCase(key)) {
+					if (sawTransport) {
+						throw new IllegalArgumentException("Duplicate SFTP transport option");
+					}
+					validateTransportOption(key, value);
+					sawTransport = true;
+				}
 				options.put(key, value);
 			} else if (sepIdx < 0) {
 				String key = decodeUrlComponent(p, "SFTP option key");
 				rejectControlChars(key, "SFTP option key");
+				if (TRANSPORT_OPTION_NAME.equalsIgnoreCase(key)) {
+					throw new IllegalArgumentException("Unsupported SFTP transport option");
+				}
 				options.put(key, "true");
 			}
 		}

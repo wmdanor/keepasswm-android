@@ -412,6 +412,152 @@ namespace keepass2android.modern
     }
 
     /// <summary>
+    /// Resolves <see cref="IStructureItem.PreviousParentGroup"/> to an existing, non-recycled folder
+    /// in <paramref name="db"/> (excluding cycles when restoring a folder). Returns <c>null</c> when
+    /// the original folder is unset, deleted, or itself recycled.
+    /// </summary>
+    public static PwGroup? ResolvePreviousParentGroup(Database? db, IStructureItem? item)
+    {
+      if (db == null || item == null)
+        return null;
+
+      PwUuid? prevUuid = item.PreviousParentGroup;
+      if (prevUuid == null || prevUuid.Equals(PwUuid.Zero))
+        return null;
+
+      if (!db.GroupsById.TryGetValue(prevUuid, out PwGroup? targetGroup) || targetGroup == null)
+        return null;
+
+      if (ModernTemplateDbAdapter.IsRecycled(db, targetGroup))
+        return null;
+
+      if (item is PwGroup movingGroup && (targetGroup == movingGroup || targetGroup.IsContainedIn(movingGroup)))
+        return null;
+
+      return targetGroup;
+    }
+
+    /// <summary>
+    /// Restores recycled item(s) directly in 1 tap back to their <c>PreviousParentGroup</c> when
+    /// every item's original folder still exists and is not recycled. Otherwise falls back to opening
+    /// <see cref="ModernFolderPicker"/> so the user can choose a destination folder.
+    /// </summary>
+    public static Dialog? RestoreItemsOrShowPicker(
+        Activity activity,
+        Database db,
+        List<IStructureItem> items,
+        Action<bool, string?, PwGroup?> onFinished)
+    {
+      if (items.Count == 0 || !db.CanWrite)
+        return null;
+
+      RestorePlan plan;
+      var elementMoves = new List<KeyValuePair<IStructureItem, PwGroup>>(items.Count);
+      PwGroup? singleTargetGroup = null;
+
+      App.Kp2a.DatabasesBackgroundModificationLock.EnterReadLock();
+      try
+      {
+        lock (App.Kp2a.LiveDatabaseEditLock)
+        {
+          if (App.Kp2a.CurrentDb != db || !App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked || !db.CanWrite)
+            return null;
+
+          var candidates = new List<RestoreItemCandidate>(items.Count);
+          var targetsById = new Dictionary<string, PwGroup>(StringComparer.OrdinalIgnoreCase);
+
+          foreach (IStructureItem item in items)
+          {
+            string itemId = item.Uuid.ToHexString();
+            PwGroup? prevGroup = ResolvePreviousParentGroup(db, item);
+            string? prevId = prevGroup?.Uuid.ToHexString();
+            candidates.Add(new RestoreItemCandidate(itemId, prevId, prevGroup != null));
+            if (prevGroup != null && !string.IsNullOrEmpty(prevId))
+              targetsById[prevId!] = prevGroup;
+          }
+
+          plan = RecycleBinHelper.PlanRestore(candidates);
+          if (plan.Kind == RestorePlanKind.DirectRestore)
+          {
+            foreach (IStructureItem item in items)
+            {
+              string itemId = item.Uuid.ToHexString();
+              if (!plan.TargetFolderIdsByItemId.TryGetValue(itemId, out string? targetId)
+                  || !targetsById.TryGetValue(targetId, out PwGroup? targetGroup))
+              {
+                plan = new RestorePlan { Kind = RestorePlanKind.NeedsFolderPicker };
+                elementMoves.Clear();
+                break;
+              }
+              elementMoves.Add(new KeyValuePair<IStructureItem, PwGroup>(item, targetGroup));
+            }
+
+            if (plan.Kind == RestorePlanKind.DirectRestore && !string.IsNullOrEmpty(plan.SingleTargetFolderId))
+            {
+              targetsById.TryGetValue(plan.SingleTargetFolderId!, out singleTargetGroup);
+            }
+          }
+        }
+      }
+      finally
+      {
+        App.Kp2a.DatabasesBackgroundModificationLock.ExitReadLock();
+      }
+
+      if (plan.Kind != RestorePlanKind.DirectRestore || elementMoves.Count == 0)
+      {
+        return ShowMoveOrRestorePicker(activity, db, items, isRestore: true, onFinished);
+      }
+
+      string? singleFolderLabel = singleTargetGroup != null
+          ? ModernFolderPicker.FormatFolderLabel(activity, db, singleTargetGroup)
+          : null;
+
+      var moveOp = new MoveElements(
+          elementMoves,
+          App.Kp2a,
+          new ActionOnOperationFinished(App.Kp2a, (success, msg, ctx) =>
+          {
+            activity.RunOnUiThread(() =>
+            {
+              if (activity.IsFinishing || activity.IsDestroyed)
+                return;
+
+              if (success)
+              {
+                string toastMsg;
+                if (items.Count == 1)
+                {
+                  toastMsg = activity.GetString(Resource.String.modern_restored_to_folder, singleFolderLabel ?? activity.GetString(Resource.String.modern_folder_vault_root));
+                }
+                else if (singleFolderLabel != null)
+                {
+                  toastMsg = activity.GetString(Resource.String.modern_restored_items_to_folder, items.Count, singleFolderLabel);
+                }
+                else
+                {
+                  toastMsg = activity.GetString(Resource.String.modern_restored_items_original_folders, items.Count);
+                }
+                App.Kp2a.ShowMessage(activity, toastMsg, MessageSeverity.Info);
+              }
+              else if (!string.IsNullOrEmpty(msg))
+              {
+                App.Kp2a.ShowMessage(activity, msg, MessageSeverity.Error);
+              }
+
+              onFinished(success, msg, singleTargetGroup);
+            });
+          }),
+          clearPreviousParentGroup: true)
+      {
+        RequireNonRecycledTargets = true
+      };
+
+      new BlockingOperationStarter(App.Kp2a, moveOp).Run();
+      return null;
+    }
+
+    /// <summary>
     /// Shows <see cref="ModernFolderPicker"/> and executes <see cref="MoveElements"/> in one step.
     /// </summary>
     public static Dialog? ShowMoveOrRestorePicker(
@@ -442,7 +588,7 @@ namespace keepass2android.modern
 
       return ModernFolderPicker.Show(activity, db, titleRes, currentFolder, excludedGroups, targetGroup =>
       {
-        if (App.Kp2a.CurrentDb != db || !App.Kp2a.DatabaseIsUnlocked || !db.CanWrite)
+        if (App.Kp2a.CurrentDb != db || !App.Kp2a.DatabaseIsUnlocked || App.Kp2a.QuickLocked || !db.CanWrite)
           return;
 
         string targetLabel = ModernFolderPicker.FormatFolderLabel(activity, db, targetGroup);
@@ -472,7 +618,11 @@ namespace keepass2android.modern
 
                 onFinished(success, msg, targetGroup);
               });
-            }));
+            }))
+        {
+          ClearPreviousParentGroup = isRestore,
+          RequireNonRecycledTargets = isRestore
+        };
 
         new BlockingOperationStarter(App.Kp2a, moveOp).Run();
       });

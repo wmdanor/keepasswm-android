@@ -20,6 +20,7 @@
     <Compile Include="..\KeePassLib2Android\**\*.cs" Exclude="..\KeePassLib2Android\bin\**;..\KeePassLib2Android\obj\**;..\KeePassLib2Android\Kp2aLog.cs;..\KeePassLib2Android\Utility\GfxUtil.cs" LinkBase="KeePassLib" />
     <Compile Include="..\Kp2aBusinessLogic\database\DatabaseComparison.cs" Link="DatabaseComparison.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\MasterKeyUtil.cs" Link="MasterKeyUtil.cs" />
+    <Compile Include="..\Kp2aBusinessLogic\database\SyncChangeTracker.cs" Link="SyncChangeTracker.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\edit\DeleteRunnable.cs" Link="DeleteRunnable.cs" />
     <Compile Include="..\Kp2aBusinessLogic\database\edit\MoveElements.cs" Link="MoveElements.cs" />
     <Compile Include="..\Kp2aBusinessLogic\UiStringKey.cs" Link="UiStringKey.cs" />
@@ -33,6 +34,7 @@
   <Target Name="EnsureKeepasswmCoreHostAssets" BeforeTargets="BeforeBuild">
     <Error Condition="!Exists('..\..\build\keepasswm-core\host\libkeepasswm_core.so') And !Exists('..\..\build\keepasswm-core\host\libkeepasswm_core.dylib')" Text="Missing host keepasswm_core native library under build/keepasswm-core/host/. Run ./scripts/dev/build-core.sh host (or ./scripts/dev/test.sh)." />
     <Error Condition="!Exists('..\..\build\keepasswm-core\src\cases\merge\fingerprints.json')" Text="Missing pinned keepasswm-core shared cases under build/keepasswm-core/src/cases/merge/. Run ./scripts/dev/build-core.sh host (or ./scripts/dev/test.sh)." />
+    <Error Condition="!Exists('..\..\build\keepasswm-core\src\cases\sync-protocol\01_valid_client_requests.json')" Text="Missing pinned keepasswm-core sync-protocol cases under build/keepasswm-core/src/cases/sync-protocol/. Run ./scripts/dev/build-core.sh host (or ./scripts/dev/test.sh)." />
   </Target>
 
 </Project>

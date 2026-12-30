@@ -276,4 +276,108 @@ public class SftpUriCodecTest {
 		assertThrows(IllegalArgumentException.class,
 				() -> SftpUriCodec.parse("sftp://u@nas%C2%A0.local/vault.kdbx"));
 	}
+
+	@Test
+	public void supportsAllowedTransportValuesAndRejectsUnknownOrInjectedValues() throws Exception {
+		// Omitted transport defaults to null (plain SFTP)
+		SftpUriCodec.ParsedUri omitted = SftpUriCodec.parse("sftp://sync@nas.local/vault.kdbx?key=vault%3Aauto");
+		assertNull(omitted.options.get(SftpUriCodec.TRANSPORT_OPTION_NAME));
+
+		// Explicit sftp transport round-trips
+		Map<String, String> sftpOpts = new LinkedHashMap<>();
+		sftpOpts.put("key", "vault:auto");
+		sftpOpts.put("transport", "sftp");
+		String sftpUri = SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null, sftpOpts);
+		SftpUriCodec.ParsedUri parsedSftp = SftpUriCodec.parse(sftpUri);
+		assertEquals("sftp", parsedSftp.options.get("transport"));
+		assertEquals("vault:auto", parsedSftp.options.get("key"));
+
+		// Explicit kpwm-sync-v1 transport round-trips
+		Map<String, String> syncOpts = new LinkedHashMap<>();
+		syncOpts.put("key", "vault:auto");
+		syncOpts.put("transport", "kpwm-sync-v1");
+		String syncUri = SftpUriCodec.buildFullPath("nas.local", 2222, "/personal.kdbx", "sync", null, syncOpts);
+		SftpUriCodec.ParsedUri parsedSync = SftpUriCodec.parse(syncUri);
+		assertEquals("kpwm-sync-v1", parsedSync.options.get("transport"));
+		assertEquals("vault:auto", parsedSync.options.get("key"));
+		assertEquals(2222, parsedSync.port);
+		assertEquals("/personal.kdbx", parsedSync.localPath);
+
+		// Unknown, uppercase, empty, bare, duplicate, or injected transport options must be rejected
+		String[] badUris = new String[] {
+			"sftp://sync@nas.local/vault.kdbx?transport=exec",
+			"sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v2",
+			"sftp://sync@nas.local/vault.kdbx?transport=SFTP",
+			"sftp://sync@nas.local/vault.kdbx?transport=KPWM-SYNC-V1",
+			"sftp://sync@nas.local/vault.kdbx?transport=",
+			"sftp://sync@nas.local/vault.kdbx?transport",
+			"sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v1&transport",
+			"sftp://sync@nas.local/vault.kdbx?transport&transport=sftp",
+			"sftp://sync@nas.local/vault.kdbx?Transport=kpwm-sync-v1",
+			"sftp://sync@nas.local/vault.kdbx?TRANSPORT=sftp",
+			"sftp://sync@nas.local/vault.kdbx?transport=sftp&transport=kpwm-sync-v1",
+			"sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v1&transport=sftp",
+			"sftp://sync@nas.local/vault.kdbx?transport=kpwm-sync-v1%20--evil",
+		};
+		for (String bad : badUris) {
+			assertThrows("Expected rejection for " + bad, IllegalArgumentException.class, () -> SftpUriCodec.parse(bad));
+		}
+
+		assertThrows(IllegalArgumentException.class,
+				() -> SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null,
+						Collections.singletonMap("transport", "exec")));
+		assertThrows(IllegalArgumentException.class,
+				() -> SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null,
+						Collections.singletonMap("Transport", "kpwm-sync-v1")));
+		assertThrows(IllegalArgumentException.class,
+				() -> SftpUriCodec.buildFullPath("nas.local", 22, "/vault.kdbx", "sync", null,
+						Collections.singletonMap("transport", "")));
+	}
+
+	@Test
+	public void resolveConnectTimeoutMsEnforcesSyncBoundsAndClampsOverflow() {
+		assertEquals(0, SftpStorage.resolveConnectTimeoutMs(SftpStorage.UNSET_SFTP_CONNECT_TIMEOUT, false));
+		assertEquals(15000, SftpStorage.resolveConnectTimeoutMs(SftpStorage.UNSET_SFTP_CONNECT_TIMEOUT, true));
+
+		assertEquals(0, SftpStorage.resolveConnectTimeoutMs(0, false));
+		assertEquals(15000, SftpStorage.resolveConnectTimeoutMs(0, true));
+
+		assertEquals(25000, SftpStorage.resolveConnectTimeoutMs(25, false));
+		assertEquals(25000, SftpStorage.resolveConnectTimeoutMs(25, true));
+
+		assertEquals(3600 * 1000, SftpStorage.resolveConnectTimeoutMs(Integer.MAX_VALUE, false));
+		assertEquals(3600 * 1000, SftpStorage.resolveConnectTimeoutMs(Integer.MAX_VALUE, true));
+	}
+
+	@Test
+	public void sshExecCancelTokenClosesRegisteredSocketAndPreventsPostCancelFinish() throws Exception {
+		SshExecCancelToken token = new SshExecCancelToken();
+		java.net.Socket socket = new java.net.Socket();
+		token.registerSocket(socket);
+		assertFalse(socket.isClosed());
+
+		token.cancel();
+		assertTrue(token.isCanceled());
+		assertTrue(socket.isClosed());
+		assertFalse(token.tryFinishConnect());
+
+		java.net.Socket lateSocket = new java.net.Socket();
+		assertThrows(java.io.IOException.class, () -> token.registerSocket(lateSocket));
+		assertTrue(lateSocket.isClosed());
+
+		SshExecCancelToken cleanToken = new SshExecCancelToken();
+		java.net.Socket handoffSocket = new java.net.Socket();
+		cleanToken.registerSocket(handoffSocket);
+		java.util.concurrent.atomic.AtomicReference<java.net.Socket> socketOut =
+				new java.util.concurrent.atomic.AtomicReference<>();
+		assertTrue(cleanToken.tryFinishConnect(socketOut));
+		assertEquals(handoffSocket, socketOut.get());
+		assertFalse(handoffSocket.isClosed());
+
+		// SshExecSession.close() must close the captured TCP socket immediately.
+		SshExecSession execSession = new SshExecSession(null, null, handoffSocket, null, null);
+		execSession.close();
+		assertTrue(handoffSocket.isClosed());
+		assertFalse(execSession.isConnected());
+	}
 }

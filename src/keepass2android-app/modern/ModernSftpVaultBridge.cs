@@ -24,6 +24,7 @@ using Android.App;
 using Android.Content;
 using KeePass.Util.Spr;
 using KeePassLib;
+using KeePassLib.KeepasswmCore;
 using KeePassLib.Serialization;
 using KeePassLib.Utility;
 using keepass2android.Io;
@@ -41,6 +42,7 @@ namespace keepass2android.modern
     public string KeySelector { get; set; } = ModernSftpVaultKeyHelper.AutoSelector;
     public string? KexAlgorithms { get; set; }
     public string? ServerHostKeyAlgorithms { get; set; }
+    public string? Transport { get; set; }
   }
 
   public sealed class VaultSshKeyOption
@@ -294,6 +296,12 @@ namespace keepass2android.modern
         config.Username = ci.Username ?? string.Empty;
         config.RemotePath = ci.LocalPath ?? string.Empty;
         config.ConnectTimeoutSec = ci.ConnectTimeoutSec;
+        config.Transport = ci.Transport;
+        if (string.Equals(config.Transport, KpwmSyncUriHelper.TransportKpwmSyncV1, StringComparison.Ordinal)
+            && config.RemotePath.StartsWith("/", StringComparison.Ordinal))
+        {
+          config.RemotePath = config.RemotePath.Substring(1);
+        }
         if (ModernSftpVaultKeyHelper.TryExtractVaultKeySelector(ci.KeyName, out string selector))
           config.KeySelector = selector;
 
@@ -313,8 +321,9 @@ namespace keepass2android.modern
     }
 
     /// <summary>
-    /// Self-bootstraps the currently unlocked local (or existing) database onto an SFTP sync target
-    /// using an in-database SSH key, seeding CachingFileStorage and preserving keyfile/hardware-key bindings.
+    /// Self-bootstraps the currently unlocked local (or existing) database onto an SFTP or
+    /// KeePassWM Sync Server (<c>transport=kpwm-sync-v1</c>) target using an in-database SSH key,
+    /// seeding CachingFileStorage and preserving keyfile/hardware-key bindings.
     /// </summary>
     public static bool TryBootstrapCurrentDatabaseToSftp(
         Activity activity,
@@ -322,10 +331,28 @@ namespace keepass2android.modern
         SftpBootstrapConfig config,
         out string? error)
     {
+      bool isKpwmSync = string.Equals(config.Transport, KpwmSyncUriHelper.TransportKpwmSyncV1, StringComparison.Ordinal);
+      if (!string.IsNullOrEmpty(config.Transport) && !KpwmSyncUriHelper.IsAllowedTransportValue(config.Transport))
+      {
+        error = "Unsupported sync transport selected.";
+        return false;
+      }
+
+      string rawRemotePath = config.RemotePath;
+      if (isKpwmSync)
+      {
+        if (!KpwmSyncUriHelper.TryNormalizeAndValidateVaultName(rawRemotePath?.Trim(), out string validVaultName, out _))
+        {
+          error = "Vault filename must be a flat .kdbx filename (letters, digits, '.', '_', '-', ending in .kdbx, with no folders or '..').";
+          return false;
+        }
+        rawRemotePath = "/" + validVaultName;
+      }
+
       if (!ModernSftpVaultKeyHelper.TryValidateBootstrapTarget(
           config.Host,
           config.Username,
-          config.RemotePath,
+          rawRemotePath,
           out string host,
           out string username,
           out string remotePath,
@@ -339,6 +366,7 @@ namespace keepass2android.modern
           : Keepass2android.Javafilestorage.SftpStorage.DefaultSftpPort;
 
       string keyName = ModernSftpVaultKeyHelper.BuildVaultKeyName(config.KeySelector);
+      string? transportOpt = isKpwmSync ? KpwmSyncUriHelper.TransportKpwmSyncV1 : null;
       var sftpStorage = new Keepass2android.Javafilestorage.SftpStorage(activity.ApplicationContext);
       string sftpPath = sftpStorage.BuildFullPath(
           host,
@@ -350,7 +378,8 @@ namespace keepass2android.modern
           keyName,
           null,
           string.IsNullOrWhiteSpace(config.KexAlgorithms) ? null : config.KexAlgorithms!.Trim(),
-          string.IsNullOrWhiteSpace(config.ServerHostKeyAlgorithms) ? null : config.ServerHostKeyAlgorithms!.Trim());
+          string.IsNullOrWhiteSpace(config.ServerHostKeyAlgorithms) ? null : config.ServerHostKeyAlgorithms!.Trim(),
+          transportOpt);
 
       var sftpIoc = IOConnectionInfo.FromPath(sftpPath);
       var targetStorage = App.Kp2a.GetFileStorage(sftpIoc, allowCache: true) as CachingFileStorage;
