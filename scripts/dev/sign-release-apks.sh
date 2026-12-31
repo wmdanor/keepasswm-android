@@ -4,9 +4,21 @@
 # The APKs can come from pull request code, so they are only read here, never run.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+die() {
+    echo "::error::$1" >&2
+    exit 1
+}
+
+if [[ $# -eq 1 && "$1" == "--self-test" ]]; then
+    exec python3 "$SCRIPT_DIR/verify-apk-manifest.py" --self-test
+fi
+
 if [[ $# -lt 3 || $# -gt 4 ]]; then
     cat >&2 <<'USAGE'
 Usage: scripts/dev/sign-release-apks.sh <input-dir> <output-dir> <build-number> [head-sha]
+       scripts/dev/sign-release-apks.sh --self-test
 
 Reads net.apk and nonet.apk from <input-dir> and writes signed copies to <output-dir>.
 Needs PERSONAL_KEYSTORE_BASE64, PERSONAL_KEYSTORE_PASS and optionally PERSONAL_KEY_PASS.
@@ -19,13 +31,7 @@ OUT_DIR="$2"
 BUILD_NUM="$3"
 EXPECTED_HEAD_SHA="${4:-}"
 KEY_ALIAS="kp2a"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXPECTED_CERT="$(<"$SCRIPT_DIR/signing-cert.sha256")"
-
-die() {
-    echo "::error::$1" >&2
-    exit 1
-}
 
 [[ "$BUILD_NUM" =~ ^[0-9]+$ ]] || die "Invalid build number."
 EXPECTED_VERSION_CODE="$((25800 + 10#$BUILD_NUM))"
@@ -42,12 +48,30 @@ export PERSONAL_KEY_PASS="${PERSONAL_KEY_PASS:-$PERSONAL_KEYSTORE_PASS}"
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
 BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
 [[ -x "$BUILD_TOOLS/apksigner" && -x "$BUILD_TOOLS/aapt2" ]] || die "No Android build tools found in $SDK_ROOT."
+command -v python3 >/dev/null 2>&1 || die "python3 is required to verify APK manifests."
+
+verify_manifest_in_apk() {
+    local apk="$1" is_nonet="$2"
+    local -a manifest_args=()
+    if [[ "$is_nonet" == "1" ]]; then
+        manifest_args+=(
+            --forbid-permission android.permission.INTERNET
+            --forbid-permission android.permission.ACCESS_NETWORK_STATE
+            --forbid-permission android.permission.REQUEST_INSTALL_PACKAGES
+        )
+    fi
+    # Parse compiled binary AndroidManifest.xml directly (fail-closed) to enforce
+    # strict ZIP EOCD/CD/LFH layout, single AndroidManifest.xml entry,
+    # android:allowBackup="false", non-debuggable, non-testOnly, no unreviewed
+    # dataExtractionRules or non-false fullBackupContent, and NoNet permission bans.
+    python3 "$SCRIPT_DIR/verify-apk-manifest.py" ${manifest_args[@]+"${manifest_args[@]}"} -- "$apk" 2>&1
+}
 
 # Check everything before the key is written to disk.
 VERSION_NAME=""
 VERSION_CODE=""
 check_apk() {
-    local apk="$1" package="$2" is_nonet="$3" badging pattern perms manifest_xml
+    local apk="$1" package="$2" is_nonet="$3" badging pattern perms manifest_err
     [[ -f "$apk" && ! -L "$apk" ]] || die "$apk is missing."
     badging="$("$BUILD_TOOLS/aapt2" dump badging "$apk")"
     pattern="^package: name='${package//./\\.}' versionCode='(${EXPECTED_VERSION_CODE})' versionName='([0-9]+\.[0-9]+-wm\.${BUILD_NUM}\+${SHORT_SHA_PATTERN})' "
@@ -61,17 +85,10 @@ check_apk() {
     if grep -q '^application-debuggable' <<<"$badging"; then
         die "$apk is debuggable."
     fi
-    # Require android:allowBackup="false" on <application> so Android Auto Backup cannot exfiltrate local secrets/state.
-    manifest_xml="$("$BUILD_TOOLS/aapt2" dump xmltree --file AndroidManifest.xml "$apk")"
-    if ! awk '
-      /^[[:space:]]*E: application / { in_app=1; next }
-      in_app && /^[[:space:]]*E: / { in_app=0 }
-      in_app && /android:allowBackup\(0x01010280\)=\(type 0x12\)0x0([^0-9a-fA-F]|$)/ { found=1 }
-      END { exit(found ? 0 : 1) }
-    ' <<<"$manifest_xml"; then
-        die "$apk does not explicitly set android:allowBackup=\"false\" on <application>."
+    if ! manifest_err="$(verify_manifest_in_apk "$apk" "$is_nonet")"; then
+        die "$apk $manifest_err"
     fi
-    # Enforce zero-network and no-installer guarantees on the Offline (NoNet) APK.
+    # Defense-in-depth: also verify aapt2 dump permissions for the Offline (NoNet) APK.
     if [[ "$is_nonet" == "1" ]]; then
         perms="$("$BUILD_TOOLS/aapt2" dump permissions "$apk")"
         for forbidden in \
@@ -94,6 +111,10 @@ base64 -d <<<"$PERSONAL_KEYSTORE_BASE64" >"$KEY_DIR/personal.keystore"
 
 mkdir -p "$OUT_DIR"
 for name in net nonet; do
+    is_nonet=0
+    if [[ "$name" == "nonet" ]]; then
+        is_nonet=1
+    fi
     # apksigner replaces the signature of the build job, which used a throwaway debug key.
     "$BUILD_TOOLS/apksigner" sign \
         --ks "$KEY_DIR/personal.keystore" \
@@ -103,10 +124,18 @@ for name in net nonet; do
         --v4-signing-enabled false \
         --out "$OUT_DIR/$name.apk" \
         "$IN_DIR/$name.apk"
+    # Defense-in-depth: re-verify the signed output APK so any archive rewrite by apksigner is checked.
+    if ! manifest_err="$(verify_manifest_in_apk "$OUT_DIR/$name.apk" "$is_nonet")"; then
+        rm -f "$OUT_DIR/$name.apk"
+        die "$OUT_DIR/$name.apk (post-sign) $manifest_err"
+    fi
     # Android only installs an update signed with the key of the installed app, so any other key must fail.
     certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "$OUT_DIR/$name.apk" 2>/dev/null |
         sed -n 's/^.*certificate SHA-256 digest: //p')"
-    [[ "$certs" == "$EXPECTED_CERT" ]] || die "$name.apk is not signed with the KeePassWM key."
+    if [[ "$certs" != "$EXPECTED_CERT" ]]; then
+        rm -f "$OUT_DIR/$name.apk"
+        die "$name.apk is not signed with the KeePassWM key."
+    fi
 done
 
 echo "Signed $VERSION_NAME (build $VERSION_CODE)."

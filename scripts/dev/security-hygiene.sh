@@ -172,6 +172,9 @@ fi
 if grep -qE '^[[:space:]]*(pull_request|pull_request_target):' "$signing_workflow"; then
     fail "$signing_workflow must not run on pull request events."
 fi
+if ! ./scripts/dev/sign-release-apks.sh --self-test; then
+    fail "scripts/dev/sign-release-apks.sh --self-test failed."
+fi
 
 # 3. Collect added lines across committed branch delta + working tree and check Android/KP2A security invariants
 python3 - "$base_ref" <<'PY' || fail "Diff static hygiene checks failed."
