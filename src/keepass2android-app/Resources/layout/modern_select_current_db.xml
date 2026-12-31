@@ -40,7 +40,7 @@
                 android:layout_height="24dp"
                 android:layout_gravity="center"
                 android:importantForAccessibility="no"
-                android:src="@drawable/baseline_vpn_key_24"
+                android:src="@drawable/ic_modern_key_24"
                 app:tint="@color/modern_accent_primary" />
         </FrameLayout>
 

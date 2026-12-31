@@ -343,7 +343,6 @@ namespace keepass2android.modern
           },
           onExportAttachmentClicked: StartExportAttachment,
           onViewAttachmentClicked: ViewAttachment,
-          onSaveAsTemplateClicked: HandleSaveAsTemplate,
           onRestoreRecycledClicked: (db.CanWrite && _historyIndex < 0) ? () => RestoreCurrentEntry(db) : null,
           onDeletePermanentlyClicked: (db.CanWrite && _historyIndex < 0) ? () => ConfirmDeleteCurrentEntry(db) : null,
           onMoveRecycledClicked: (db.CanWrite && _historyIndex < 0) ? () => ShowMoveOrRestoreEntry(db, isRestore: false) : null);
@@ -359,7 +358,6 @@ namespace keepass2android.modern
 
       var popup = new PopupMenu(this, anchor);
       const int IdToggleSecrets = 1;
-      const int IdSaveTemplate = 2;
       const int IdRestore = 7;
       const int IdMove = 3;
       const int IdDelete = 4;
@@ -371,31 +369,28 @@ namespace keepass2android.modern
       popup.Menu.Add(0, IdToggleSecrets, 0,
           _renderer?.AreAllSecretsRevealed == true ? Resource.String.modern_hide_all : Resource.String.modern_reveal_all);
 
-      if (db.CanWrite)
-        popup.Menu.Add(0, IdSaveTemplate, 1, Resource.String.modern_save_as_template);
-
       if (db.CanWrite && _historyIndex < 0)
       {
         if (isRecycled)
         {
           bool hasDirectRestore = ModernVaultActions.ResolvePreviousParentGroup(db, Entry) != null;
-          popup.Menu.Add(0, IdRestore, 2, hasDirectRestore ? Resource.String.modern_restore : Resource.String.modern_restore_ellipsis);
-          popup.Menu.Add(0, IdMove, 3, Resource.String.modern_move_ellipsis);
-          popup.Menu.Add(0, IdDelete, 4, Resource.String.modern_delete_permanently);
+          popup.Menu.Add(0, IdRestore, 1, hasDirectRestore ? Resource.String.modern_restore : Resource.String.modern_restore_ellipsis);
+          popup.Menu.Add(0, IdMove, 2, Resource.String.modern_move_ellipsis);
+          popup.Menu.Add(0, IdDelete, 3, Resource.String.modern_delete_permanently);
         }
         else
         {
           DeleteActionMode deleteMode = ModernVaultActions.ResolveDeleteMode(db, new List<IStructureItem> { Entry });
-          popup.Menu.Add(0, IdMove, 2, Resource.String.menu_move);
-          popup.Menu.Add(0, IdDelete, 3,
+          popup.Menu.Add(0, IdMove, 1, Resource.String.menu_move);
+          popup.Menu.Add(0, IdDelete, 2,
               deleteMode == DeleteActionMode.MoveToRecycleBin
                   ? Resource.String.modern_move_to_trash
                   : Resource.String.modern_delete_permanently);
         }
       }
 
-      popup.Menu.Add(0, IdClassic, 5, Resource.String.switch_to_classic_ui);
-      popup.Menu.Add(0, IdLock, 6, Resource.String.modern_lock_vault);
+      popup.Menu.Add(0, IdClassic, 4, Resource.String.switch_to_classic_ui);
+      popup.Menu.Add(0, IdLock, 5, Resource.String.modern_lock_vault);
 
       popup.MenuItemClick += (s, args) =>
       {
@@ -403,9 +398,6 @@ namespace keepass2android.modern
         {
           case IdToggleSecrets:
             _renderer?.ToggleRevealAllSecrets();
-            break;
-          case IdSaveTemplate:
-            HandleSaveAsTemplate();
             break;
           case IdRestore:
             RestoreCurrentEntry(db);
@@ -485,11 +477,6 @@ namespace keepass2android.modern
       UiInterfacePreference.SetModern(this, false);
       EntryActivity.LaunchClassic(this, _historyParentEntry ?? Entry, _pos, AppTask, ActivityFlags.ForwardResult, _historyIndex);
       Finish();
-    }
-
-    private void HandleSaveAsTemplate()
-    {
-      ModernTemplateEditorActivity.LaunchFromEntry(this, _historyParentEntry ?? Entry);
     }
 
     private void RestoreFromHistory()

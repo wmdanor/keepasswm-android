@@ -50,6 +50,15 @@ namespace keepass2android.modern.Core
     Other = 4
   }
 
+  public enum TopBarSyncIndicatorKind
+  {
+    Hidden = 0,
+    Syncing = 1,
+    Pending = 2,
+    Offline = 3,
+    Error = 4
+  }
+
   public sealed class SyncStatusInput
   {
     public bool HasSyncBaseline { get; init; }
@@ -179,6 +188,35 @@ namespace keepass2android.modern.Core
         DetailedSyncStatus.Error => "Sync failed",
         _ => "Not synced yet"
       };
+    }
+
+    /// <summary>
+    /// Calm Sync top-bar policy (#75): hides the persistent top-bar sync icon when the vault is
+    /// healthy/up-to-date or local-only idle, surfacing an indicator only when sync is actively
+    /// running or needs user attention (pending edits, server changes/conflict, offline, or error).
+    /// </summary>
+    public static TopBarSyncIndicatorKind GetTopBarIndicatorKind(DetailedSyncStatus status)
+    {
+      return status switch
+      {
+        DetailedSyncStatus.Synced or DetailedSyncStatus.NeverSynced => TopBarSyncIndicatorKind.Hidden,
+        DetailedSyncStatus.Syncing => TopBarSyncIndicatorKind.Syncing,
+        DetailedSyncStatus.LocalChanged
+            or DetailedSyncStatus.ServerChanged
+            or DetailedSyncStatus.BothChanged => TopBarSyncIndicatorKind.Pending,
+        DetailedSyncStatus.ServerUnreachable => TopBarSyncIndicatorKind.Offline,
+        DetailedSyncStatus.ServerFileMissing
+            or DetailedSyncStatus.SignInRefused
+            or DetailedSyncStatus.SaveFailed
+            or DetailedSyncStatus.SaveChangesLost
+            or DetailedSyncStatus.Error => TopBarSyncIndicatorKind.Error,
+        _ => TopBarSyncIndicatorKind.Hidden
+      };
+    }
+
+    public static bool ShouldShowTopBarSyncIndicator(DetailedSyncStatus status)
+    {
+      return GetTopBarIndicatorKind(status) != TopBarSyncIndicatorKind.Hidden;
     }
 
     /// <summary>

@@ -125,6 +125,46 @@ namespace Kp2aModern.Tests
       Assert.False(EntryUrlPolicy.TryGetLaunchableUrl(raw, out _));
     }
 
+    [Theory]
+    [InlineData("https://github.com/wmdanor/keepasswm-android", "https://github.com/wmdanor/keepasswm-android")]
+    [InlineData("https://github.com/wmdanor/keepasswm-desktop", "https://github.com/wmdanor/keepasswm-desktop")]
+    [InlineData("https://github.com/wmdanor/keepasswm-extension", "https://github.com/wmdanor/keepasswm-extension")]
+    [InlineData("https://github.com/PhilippC/keepass2android", "https://github.com/PhilippC/keepass2android")]
+    [InlineData("  HTTPS://Example.COM/path?q=1#frag  ", "https://example.com/path?q=1#frag")]
+    [InlineData("https://example.com:8443/docs", "https://example.com:8443/docs")]
+    public void StrictHttpsUrl_AllowsValidHttpsLinks(string raw, string expected)
+    {
+      Assert.True(EntryUrlPolicy.TryGetStrictHttpsUrl(raw, out string normalized));
+      Assert.Equal(expected, normalized);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("http://github.com/wmdanor/keepasswm-android")]
+    [InlineData("github.com/wmdanor/keepasswm-android")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("file:///etc/passwd")]
+    [InlineData("content://some.provider/item")]
+    [InlineData("intent://x#Intent;scheme=https;end")]
+    [InlineData("data:text/html,<h1>hi</h1>")]
+    [InlineData("mailto:test@example.com")]
+    [InlineData("otpauth://totp/a?secret=JBSWY3DP")]
+    [InlineData("https://")]
+    [InlineData("https:///only-path")]
+    [InlineData("https://user:pass@github.com/wmdanor/keepasswm-android")]
+    [InlineData("https://user@github.com/wmdanor/keepasswm-android")]
+    [InlineData("https://github.com/wmdanor/keepasswm-android\nmalicious")]
+    [InlineData("https://github.com/wmdanor/keepasswm-android\r\n")]
+    [InlineData("https://github.com/wmdanor/keepasswm android")]
+    [InlineData("https://evil.example\\@github.com/wmdanor")]
+    public void StrictHttpsUrl_RejectsNonHttpsMalformedAndUnsafeLinks(string? raw)
+    {
+      Assert.False(EntryUrlPolicy.TryGetStrictHttpsUrl(raw, out string normalized));
+      Assert.Equal(string.Empty, normalized);
+    }
+
     [Fact]
     public void PasswordHealthCache_IsForgottenOnLock()
     {
@@ -287,11 +327,6 @@ namespace Kp2aModern.Tests
 
       // Card-like subtitle detection still works via key presence of CVV/Card Number
       Assert.Equal("•••• 4444", ModernVaultFilterEngine.BuildEntrySubtitle(summary));
-
-      // Template extraction preserves protected field metadata without needing secret values
-      var edit = ModernTemplateSchema.BuildTemplateEditFromEntry("Corporate Visa", 66, null, attrs, null, null);
-      Assert.Contains(edit.Fields, f => f.Key == "CVV" && f.IsProtected && string.IsNullOrEmpty(f.DefaultValue));
-      Assert.Contains(edit.Fields, f => f.Key == "PIN" && f.IsProtected && string.IsNullOrEmpty(f.DefaultValue));
     }
 
     [Theory]
@@ -364,28 +399,6 @@ namespace Kp2aModern.Tests
       Assert.True(serialized.TryGetValue(ModernTemplateSchema.PasswordKey, out var savedPwd));
       Assert.True(savedPwd!.IsProtected);
       Assert.Equal("shared-wifi-secret", savedPwd.Value);
-    }
-
-    [Fact]
-    public void SaveAsTemplate_WithMaskedProtectedAttributes_PreservesPasswordAndProtectedMultiline()
-    {
-      // Mirrors ModernTemplateDbAdapter.ToUnprotectedAttributeDictionary(entry, detectProtectedMultiline: true)
-      var attrs = new Dictionary<string, ModernStringValue>(StringComparer.Ordinal)
-      {
-        [ModernTemplateSchema.TitleKey] = new ModernStringValue { Value = "Production SSH", IsProtected = false },
-        [ModernTemplateSchema.UserNameKey] = new ModernStringValue { Value = "deploy", IsProtected = false },
-        [ModernTemplateSchema.PasswordKey] = new ModernStringValue { Value = string.Empty, IsProtected = true, HasValue = true },
-        [ModernTemplateSchema.UrlKey] = new ModernStringValue { Value = string.Empty, IsProtected = false, HasValue = false },
-        ["Recovery Codes"] = new ModernStringValue { Value = string.Empty, IsProtected = true, HasValue = true, IsMultiline = true },
-        ["API Token"] = new ModernStringValue { Value = string.Empty, IsProtected = true, HasValue = true, IsMultiline = false }
-      };
-
-      var edit = ModernTemplateSchema.BuildTemplateEditFromEntry("Production SSH", 0, null, attrs, null, null);
-      Assert.Contains(edit.Fields, f => f.Key == ModernTemplateSchema.UserNameKey && string.IsNullOrEmpty(f.DefaultValue));
-      Assert.Contains(edit.Fields, f => f.Key == ModernTemplateSchema.PasswordKey && f.IsProtected && string.IsNullOrEmpty(f.DefaultValue));
-      Assert.DoesNotContain(edit.Fields, f => f.Key == ModernTemplateSchema.UrlKey);
-      Assert.Contains(edit.Fields, f => f.Key == "Recovery Codes" && f.FieldType == ModernFieldType.ProtectedMultiline && f.IsProtected);
-      Assert.Contains(edit.Fields, f => f.Key == "API Token" && f.FieldType == ModernFieldType.ProtectedInline && f.IsProtected);
     }
 
     [Fact]

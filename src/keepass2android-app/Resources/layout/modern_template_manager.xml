@@ -28,7 +28,7 @@
             android:contentDescription="@string/cancel"
             android:padding="10dp"
             android:scaleType="centerInside"
-            android:src="@drawable/baseline_arrow_back_24"
+            android:src="@drawable/ic_modern_arrow_back_24"
             app:tint="@color/modern_text_primary" />
 
         <TextView

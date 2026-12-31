@@ -34,6 +34,13 @@ namespace keepass2android
 
     protected override void OnResume()
     {
+      if (keepass2android.modern.UiInterfacePreference.IsModern(this))
+      {
+        base.OnResume();
+        keepass2android.modern.ModernAboutActivity.Launch(this);
+        Finish();
+        return;
+      }
       if ((_dialog == null) || (_dialog.IsShowing == false))
       {
         _dialog = new AboutDialog(this);

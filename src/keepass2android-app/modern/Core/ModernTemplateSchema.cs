@@ -83,7 +83,6 @@ namespace keepass2android.modern.Core
   public sealed class ModernStringValue
   {
     private bool? _hasValue;
-    private bool? _isMultiline;
 
     public string Value { get; set; } = string.Empty;
     public bool IsProtected { get; set; }
@@ -96,15 +95,6 @@ namespace keepass2android.modern.Core
     {
       get => _hasValue ?? !string.IsNullOrEmpty(Value);
       set => _hasValue = value;
-    }
-
-    /// <summary>
-    /// True when the underlying field contains a newline, even when Value is redacted.
-    /// </summary>
-    public bool IsMultiline
-    {
-      get => _isMultiline ?? Value.Contains('\n');
-      set => _isMultiline = value;
     }
   }
 
@@ -791,113 +781,6 @@ namespace keepass2android.modern.Core
       }
 
       return true;
-    }
-
-    /// <summary>
-    /// Builds a reusable template definition from an existing entry while stripping all live secret values and notes.
-    /// Matches KeePassXC VaultSession::templateEditFromEntry.
-    /// </summary>
-    public static ModernTemplateDefinitionEdit BuildTemplateEditFromEntry(
-        string entryTitle,
-        int iconNumber,
-        byte[]? customIconUuidBytes,
-        IReadOnlyDictionary<string, ModernStringValue> entryAttributes,
-        IReadOnlyList<ModernTemplateField>? existingTemplateSchema,
-        string? customFieldOrderJson)
-    {
-      var edit = new ModernTemplateDefinitionEdit
-      {
-        Name = string.IsNullOrWhiteSpace(entryTitle) ? "Custom Template" : entryTitle.Trim(),
-        IconNumber = iconNumber,
-        CustomIconUuidBytes = customIconUuidBytes,
-        Notes = string.Empty
-      };
-
-      var seenKeys = new HashSet<string>(StringComparer.Ordinal);
-      int pos = 0;
-
-      if (existingTemplateSchema != null && existingTemplateSchema.Count > 0)
-      {
-        foreach (var sf in existingTemplateSchema)
-        {
-          if (sf.FieldType == ModernFieldType.Divider)
-          {
-            edit.Fields.Add(new ModernTemplateField
-            {
-              Key = sf.Key,
-              Label = sf.Label,
-              FieldType = ModernFieldType.Divider,
-              IsProtected = false,
-              IsCustom = true,
-              Position = pos++,
-              DefaultValue = string.Empty
-            });
-            continue;
-          }
-
-          if (!seenKeys.Add(sf.Key))
-            continue;
-
-          edit.Fields.Add(new ModernTemplateField
-          {
-            Key = sf.Key,
-            Label = sf.Label,
-            FieldType = sf.FieldType,
-            IsProtected = sf.IsProtected,
-            IsCustom = sf.IsCustom,
-            Position = pos++,
-            DefaultValue = string.Empty
-          });
-        }
-      }
-      else
-      {
-        foreach (string key in new[] { UserNameKey, PasswordKey, UrlKey, NotesKey })
-        {
-          if (entryAttributes.TryGetValue(key, out var val) && val.HasValue)
-          {
-            seenKeys.Add(key);
-            var type = ParseFieldType(null, val.IsProtected, key);
-            edit.Fields.Add(new ModernTemplateField
-            {
-              Key = key,
-              Label = DefaultLabelForKey(key),
-              FieldType = type,
-              IsProtected = IsProtectedFieldType(type) || val.IsProtected || key == PasswordKey,
-              IsCustom = false,
-              Position = pos++,
-              DefaultValue = string.Empty
-            });
-          }
-        }
-      }
-
-      var rawCustomKeys = entryAttributes.Keys.Where(IsCustomFieldKey).ToList();
-      var orderedCustomKeys = CustomFieldOrderHelper.OrderKeys(rawCustomKeys, customFieldOrderJson);
-      foreach (string key in orderedCustomKeys)
-      {
-        if (!seenKeys.Add(key))
-          continue;
-
-        entryAttributes.TryGetValue(key, out var val);
-        bool isProtected = val?.IsProtected ?? false;
-        var fieldType = isProtected ? ModernFieldType.ProtectedInline : ModernFieldType.Inline;
-        if (val != null && val.IsMultiline)
-          fieldType = isProtected ? ModernFieldType.ProtectedMultiline : ModernFieldType.Multiline;
-
-        edit.Fields.Add(new ModernTemplateField
-        {
-          Key = key,
-          Label = key,
-          FieldType = fieldType,
-          IsProtected = isProtected,
-          IsCustom = true,
-          Position = pos++,
-          DefaultValue = string.Empty
-        });
-      }
-
-      return edit;
     }
 
     /// <summary>

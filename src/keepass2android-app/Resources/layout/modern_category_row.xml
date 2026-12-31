@@ -92,7 +92,7 @@
             android:contentDescription="@string/more_options"
             android:padding="6dp"
             android:scaleType="centerInside"
-            android:src="@drawable/baseline_more_vert_24"
+            android:src="@drawable/ic_modern_more_vert_24"
             android:visibility="gone"
             app:tint="@color/modern_text_secondary" />
 
@@ -102,7 +102,7 @@
             android:layout_height="18dp"
             android:layout_marginStart="2dp"
             android:importantForAccessibility="no"
-            android:src="@drawable/baseline_keyboard_arrow_right_24"
+            android:src="@drawable/ic_modern_chevron_right_24"
             app:tint="@color/modern_text_hint" />
     </LinearLayout>
 </LinearLayout>

@@ -1,10 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Lucide icon: layout-grid (ISC License, https://lucide.dev) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:fillColor="#FF000000"
-        android:pathData="M3,3h8v8H3V3zm2,2v4h4V5H5zm8,-2h8v8h-8V3zm2,2v4h4V5h-4zM3,13h8v8H3v-8zm2,2v4h4v-4H5zm8,-2h8v8h-8v-8zm2,2v4h4v-4h-4z" />
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4,3 H9 A1,1 0 0,1 10,4 V9 A1,1 0 0,1 9,10 H4 A1,1 0 0,1 3,9 V4 A1,1 0 0,1 4,3 Z" />
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M15,3 H20 A1,1 0 0,1 21,4 V9 A1,1 0 0,1 20,10 H15 A1,1 0 0,1 14,9 V4 A1,1 0 0,1 15,3 Z" />
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M15,14 H20 A1,1 0 0,1 21,15 V20 A1,1 0 0,1 20,21 H15 A1,1 0 0,1 14,20 V15 A1,1 0 0,1 15,14 Z" />
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4,14 H9 A1,1 0 0,1 10,15 V20 A1,1 0 0,1 9,21 H4 A1,1 0 0,1 3,20 V15 A1,1 0 0,1 4,14 Z" />
 </vector>
