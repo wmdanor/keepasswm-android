@@ -4,13 +4,17 @@
 Parses the compiled Android Binary XML (AXML) directly from an APK archive using
 Python stdlib (`zipfile`, `struct`) rather than scraping `aapt2 dump xmltree`
 text output (which does not escape newlines in string attributes and indents
-elements after `N:` namespace declarations).
+elements after `N:` namespace declarations). Before delegating decompression to
+`zipfile`, validates the raw ZIP End-of-Central-Directory (EOCD), Central
+Directory (CD), and `AndroidManifest.xml` Local File Header (LFH) so Python
+and Android's `libziparchive` / `apksigner` agree on the exact same entry.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import stat
 import struct
 import sys
 import tempfile
@@ -20,6 +24,7 @@ import zlib
 from typing import Iterable, Sequence
 
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_CD_BYTES = 32 * 1024 * 1024
 MAX_DECODED_STRING_BYTES = MAX_MANIFEST_BYTES * 2
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 PERMISSION_ELEMENT_NAMES = frozenset(
@@ -93,6 +98,9 @@ def _parse_string_pool(data: bytes, offset: int, header_size: int, chunk_size: i
         if cached is not None:
             strings.append(cached)
             continue
+
+        if not is_utf8 and (rel_off & 1) != 0:
+            raise ManifestError("odd UTF-16 string pool entry offset.")
 
         pos = strings_base + rel_off
         if pos >= strings_end:
@@ -288,11 +296,11 @@ def verify_manifest_bytes(
             elem_name = string_pool[elem_name_idx]
             stack.append((elem_ns, elem_name))
 
-            if len(stack) == 1:
-                if elem_ns == "" and elem_name == "manifest":
-                    manifest_count += 1
-                else:
-                    raise ManifestError("must have <manifest> as the sole root element.")
+            is_root_manifest = len(stack) == 1 and elem_ns == "" and elem_name == "manifest"
+            if is_root_manifest:
+                manifest_count += 1
+            elif len(stack) == 1:
+                raise ManifestError("must have <manifest> as the sole root element.")
 
             if len(stack) == 2 and stack[0] == ("", "manifest") and elem_ns != "":
                 if elem_name == "application":
@@ -326,6 +334,8 @@ def verify_manifest_bytes(
                     raise ManifestError("attribute table exceeds START_ELEMENT chunk bounds.")
 
             res_map = resource_map or []
+            check_attr_order = is_root_manifest or is_top_application or is_uses_permission
+            prev_res_id = 0
             for a_idx in range(attr_count):
                 a_off = ext_off + attr_start + a_idx * attr_size
                 a_ns_idx, a_name_idx, a_raw_idx, v_size, _v_res0, v_type, v_data = (
@@ -343,6 +353,14 @@ def verify_manifest_bytes(
                 a_ns = "" if a_ns_idx == NO_INDEX else string_pool[a_ns_idx]
                 a_name = string_pool[a_name_idx]
                 a_res_id = res_map[a_name_idx] if a_name_idx < len(res_map) else 0
+
+                if check_attr_order and a_res_id != 0:
+                    if a_res_id <= prev_res_id:
+                        raise ManifestError(
+                            f"<{elem_name}> attribute resource IDs are not strictly ascending "
+                            f"(0x{a_res_id:08x} after 0x{prev_res_id:08x})."
+                        )
+                    prev_res_id = a_res_id
 
                 if is_top_application:
                     if a_res_id == RES_ID_ALLOW_BACKUP or (
@@ -435,7 +453,9 @@ def verify_manifest_bytes(
         raise ManifestError("sets android:testOnly to a non-false value on <application>.")
     if data_extraction_rules_found != 0:
         raise ManifestError(
-            "declares android:dataExtractionRules on <application> (overrides allowBackup=\"false\" on Android 12+)."
+            "declares android:dataExtractionRules on <application> (not yet allowed by this verifier; "
+            "on Android 12+, allowBackup=\"false\" stops cloud backup while <device-transfer> rules "
+            "in dataExtractionRules control device-to-device transfer; allowing exclude-all rules is a follow-up)."
         )
     if full_backup_content_bad != 0:
         raise ManifestError(
@@ -447,25 +467,240 @@ def verify_manifest_bytes(
         )
 
 
+def _reject_zip64_extra(extra: bytes, context: str, *, allow_zero_pad: bool = False) -> None:
+    """Reject ZIP64 extra-field records (header ID 0x0001) and malformed TLVs."""
+    pos = 0
+    total = len(extra)
+    while pos < total:
+        if allow_zero_pad and all(b == 0 for b in extra[pos:]):
+            return
+        if pos + 4 > total:
+            raise ManifestError(f"malformed ZIP extra field in {context}.")
+        header_id, data_size = struct.unpack_from("<HH", extra, pos)
+        if header_id == 0x0001:
+            raise ManifestError(f"ZIP64 extra field is not allowed in {context}.")
+        pos += 4 + data_size
+        if pos > total:
+            raise ManifestError(f"truncated ZIP extra field in {context}.")
+
+
+def _validate_zip_layout(raw_fp) -> tuple[int, int, int, int, int]:
+    """Validate raw ZIP EOCD, CD, and AndroidManifest.xml LFH before calling zipfile.
+
+    Returns (cd_entries_total, method, comp_size, uncomp_size, lfh_offset).
+    """
+    raw_fp.seek(0, os.SEEK_END)
+    file_size = raw_fp.tell()
+    if file_size < 22:
+        raise ManifestError("APK archive is too small to contain a ZIP EOCD record.")
+
+    raw_fp.seek(file_size - 22)
+    eocd = raw_fp.read(22)
+    if len(eocd) != 22 or eocd[:4] != b"PK\x05\x06":
+        raise ManifestError("APK archive must end with a comment-free ZIP EOCD record.")
+
+    (
+        disk_num,
+        cd_disk,
+        cd_entries_on_disk,
+        cd_entries_total,
+        cd_size,
+        cd_offset,
+        comment_len,
+    ) = struct.unpack("<HHHHIIH", eocd[4:])
+    if disk_num != 0 or cd_disk != 0:
+        raise ManifestError("multi-disk ZIP archives are not allowed.")
+    if cd_entries_on_disk != cd_entries_total:
+        raise ManifestError("mismatched ZIP central directory entry counts in EOCD.")
+    if cd_entries_total == 0 or cd_entries_total == 0xFFFF:
+        raise ManifestError("empty or ZIP64 central directory entry count is not allowed.")
+    if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
+        raise ManifestError("ZIP64 sentinel values are not allowed in EOCD.")
+    if comment_len != 0:
+        raise ManifestError("ZIP archive comments are not allowed.")
+    if cd_offset + cd_size != file_size - 22:
+        raise ManifestError(
+            "ZIP central directory does not end immediately before EOCD."
+        )
+
+    if file_size >= 42:
+        raw_fp.seek(file_size - 42)
+        if raw_fp.read(4) == b"PK\x06\x07":
+            raise ManifestError("ZIP64 end-of-central-directory locator is not allowed.")
+    if cd_offset >= 20:
+        raw_fp.seek(cd_offset - 20)
+        if raw_fp.read(4) == b"PK\x06\x07":
+            raise ManifestError("ZIP64 end-of-central-directory locator is not allowed.")
+
+    if cd_size > MAX_CD_BYTES:
+        raise ManifestError("ZIP central directory exceeds maximum allowed size.")
+
+    raw_fp.seek(cd_offset)
+    cd_bytes = raw_fp.read(cd_size)
+    if len(cd_bytes) != cd_size:
+        raise ManifestError("truncated ZIP central directory.")
+
+    pos = 0
+    seen_names: set[bytes] = set()
+    manifest_entry: tuple[int, int, int, int, int] | None = None
+    entry_count = 0
+    while pos < cd_size:
+        if pos + 46 > cd_size:
+            raise ManifestError("truncated ZIP central directory file header.")
+        if cd_bytes[pos : pos + 4] != b"PK\x01\x02":
+            raise ManifestError("unexpected signature inside ZIP central directory.")
+        (
+            _ver_made,
+            _ver_need,
+            flag_bits,
+            method,
+            _mod_time,
+            _mod_date,
+            _crc32,
+            comp_size,
+            uncomp_size,
+            name_len,
+            extra_len,
+            entry_comment_len,
+            disk_start,
+            _int_attrs,
+            _ext_attrs,
+            lfh_offset,
+        ) = struct.unpack_from("<HHHHHHIIIHHHHHII", cd_bytes, pos + 4)
+
+        entry_end = pos + 46 + name_len + extra_len + entry_comment_len
+        if entry_end > cd_size:
+            raise ManifestError("ZIP central directory entry exceeds bounds.")
+        if disk_start != 0:
+            raise ManifestError("multi-disk ZIP central directory entry is not allowed.")
+        if (
+            comp_size == 0xFFFFFFFF
+            or uncomp_size == 0xFFFFFFFF
+            or lfh_offset == 0xFFFFFFFF
+        ):
+            raise ManifestError("ZIP64 sentinel values are not allowed in central directory.")
+        if lfh_offset + 30 > cd_offset:
+            raise ManifestError("ZIP entry local header offset exceeds central directory start.")
+
+        raw_name = cd_bytes[pos + 46 : pos + 46 + name_len]
+        raw_extra = cd_bytes[pos + 46 + name_len : pos + 46 + name_len + extra_len]
+        _reject_zip64_extra(raw_extra, "central directory")
+
+        if b"\x00" in raw_name:
+            raise ManifestError("APK archive contains ZIP entry name with NUL byte.")
+        if raw_name in seen_names:
+            raise ManifestError("APK archive contains duplicate ZIP entry.")
+        seen_names.add(raw_name)
+
+        if raw_name == b"AndroidManifest.xml":
+            manifest_entry = (flag_bits, method, comp_size, uncomp_size, lfh_offset)
+        elif raw_name.lower() == b"androidmanifest.xml":
+            raise ManifestError("APK archive contains case-variant AndroidManifest.xml entry.")
+
+        pos = entry_end
+        entry_count += 1
+
+    if entry_count != cd_entries_total:
+        raise ManifestError("ZIP central directory entry count does not match EOCD.")
+    if manifest_entry is None:
+        raise ManifestError("APK must contain exactly one AndroidManifest.xml entry (found 0).")
+
+    flag_bits, method, comp_size, uncomp_size, lfh_offset = manifest_entry
+    if flag_bits & 0x01:
+        raise ManifestError("encrypted AndroidManifest.xml entry is not allowed.")
+    if method not in (0, 8):
+        raise ManifestError(f"unsupported AndroidManifest.xml compression method {method}.")
+    if uncomp_size > MAX_MANIFEST_BYTES:
+        raise ManifestError("AndroidManifest.xml exceeds maximum allowed size.")
+
+    raw_fp.seek(lfh_offset)
+    lfh = raw_fp.read(30)
+    if len(lfh) != 30 or lfh[:4] != b"PK\x03\x04":
+        raise ManifestError("invalid local file header signature for AndroidManifest.xml.")
+    (
+        _l_ver,
+        l_flag,
+        l_method,
+        _l_time,
+        _l_date,
+        _l_crc,
+        l_comp,
+        l_uncomp,
+        l_name_len,
+        l_extra_len,
+    ) = struct.unpack("<HHHHHIIIHH", lfh[4:30])
+    if lfh_offset + 30 + l_name_len + l_extra_len > cd_offset:
+        raise ManifestError("AndroidManifest.xml local file header exceeds central directory start.")
+    l_name = raw_fp.read(l_name_len)
+    l_extra = raw_fp.read(l_extra_len)
+    if len(l_name) != l_name_len or l_name != b"AndroidManifest.xml":
+        raise ManifestError("AndroidManifest.xml local file header filename mismatch.")
+    if len(l_extra) != l_extra_len:
+        raise ManifestError("truncated local file header extra field for AndroidManifest.xml.")
+    _reject_zip64_extra(l_extra, "AndroidManifest.xml local header", allow_zero_pad=True)
+    if l_flag & 0x01:
+        raise ManifestError("encrypted AndroidManifest.xml local header is not allowed.")
+    if l_method != method:
+        raise ManifestError("AndroidManifest.xml compression method mismatch between CD and LFH.")
+    if (l_flag & 0x08) == 0 and (l_comp != comp_size or l_uncomp != uncomp_size):
+        raise ManifestError("AndroidManifest.xml size mismatch between CD and LFH.")
+    if lfh_offset + 30 + l_name_len + l_extra_len + comp_size > cd_offset:
+        raise ManifestError("AndroidManifest.xml payload overlaps central directory.")
+
+    return cd_entries_total, method, comp_size, uncomp_size, lfh_offset
+
+
 def verify_apk(apk_path: str, forbidden_permissions: Iterable[str] = ()) -> None:
     """Extract and validate binary AndroidManifest.xml from an APK archive."""
-    if os.path.islink(apk_path) or not os.path.isfile(apk_path):
-        raise ManifestError("APK file is missing or is a symlink.")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(apk_path, flags)
+    except OSError as exc:
+        raise ManifestError(f"APK file is missing, unreadable, or is a symlink: {exc}") from exc
 
     try:
-        with zipfile.ZipFile(apk_path, "r") as zf:
-            manifest_infos = [
-                info for info in zf.infolist() if info.filename == "AndroidManifest.xml"
-            ]
-            if len(manifest_infos) != 1:
-                raise ManifestError(
-                    f"APK must contain exactly one AndroidManifest.xml entry (found {len(manifest_infos)})."
-                )
-            info = manifest_infos[0]
-            if info.file_size > MAX_MANIFEST_BYTES:
-                raise ManifestError("AndroidManifest.xml exceeds maximum allowed size.")
-            with zf.open(info, "r") as fp:
-                data = fp.read(MAX_MANIFEST_BYTES + 1)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ManifestError("APK path is not a regular file.")
+        raw_fp = os.fdopen(fd, "rb")
+    except Exception:
+        os.close(fd)
+        raise
+
+    try:
+        with raw_fp:
+            cd_entries_total, method, comp_size, uncomp_size, lfh_offset = (
+                _validate_zip_layout(raw_fp)
+            )
+            raw_fp.seek(0)
+            with zipfile.ZipFile(raw_fp, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) != cd_entries_total:
+                    raise ManifestError("zipfile entry count disagrees with raw central directory.")
+                seen_zip_names: set[str] = set()
+                manifest_infos = []
+                for entry in infos:
+                    if entry.filename in seen_zip_names:
+                        raise ManifestError("zipfile reported duplicate ZIP entry.")
+                    seen_zip_names.add(entry.filename)
+                    if entry.filename == "AndroidManifest.xml":
+                        manifest_infos.append(entry)
+                if len(manifest_infos) != 1:
+                    raise ManifestError(
+                        f"APK must contain exactly one AndroidManifest.xml entry (found {len(manifest_infos)})."
+                    )
+                info = manifest_infos[0]
+                if (
+                    info.header_offset != lfh_offset
+                    or info.compress_type != method
+                    or info.compress_size != comp_size
+                    or info.file_size != uncomp_size
+                ):
+                    raise ManifestError("zipfile AndroidManifest.xml metadata disagrees with raw central directory.")
+                if info.file_size > MAX_MANIFEST_BYTES:
+                    raise ManifestError("AndroidManifest.xml exceeds maximum allowed size.")
+                with zf.open(info, "r") as fp:
+                    data = fp.read(MAX_MANIFEST_BYTES + 1)
     except ManifestError:
         raise
     except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
@@ -473,6 +708,8 @@ def verify_apk(apk_path: str, forbidden_permissions: Iterable[str] = ()) -> None
 
     if len(data) > MAX_MANIFEST_BYTES:
         raise ManifestError("AndroidManifest.xml exceeds maximum allowed size.")
+    if len(data) != uncomp_size:
+        raise ManifestError("AndroidManifest.xml decompressed size disagrees with central directory.")
 
     verify_manifest_bytes(data, forbidden_permissions=forbidden_permissions)
 
@@ -1099,6 +1336,318 @@ def run_self_test() -> int:
         except ManifestError as exc:
             print(f"FAIL [verify-apk-manifest --self-test] expected PASS for valid APK ZIP, got: {exc}", file=sys.stderr)
             failed += 1
+
+        # L1: Strictly ascending non-zero attribute resource IDs
+        assert_fail(
+            "L1: higher resource ID (appComponentFactory 0x0101057a) before allowBackup (0x01010280)",
+            wrap_manifest(
+                [
+                    (ANDROID_NS, "appComponentFactory", 0x0101057A, TYPE_STRING, "androidx.core.app.CoreComponentFactory", None),
+                    allow_false,
+                ]
+            ),
+        )
+        assert_fail(
+            "L1: duplicate non-zero resource ID (debuggable=false twice) rejected",
+            wrap_manifest([debug_false, debug_false, allow_false]),
+        )
+        assert_fail(
+            "L1: <manifest> out-of-order non-zero resource IDs rejected",
+            _build_axml(
+                [
+                    ("ns_start", "android", ANDROID_NS),
+                    (
+                        "start",
+                        "",
+                        "manifest",
+                        [
+                            (ANDROID_NS, "versionName", 0x0101021C, TYPE_STRING, "1.0", None),
+                            (ANDROID_NS, "versionCode", 0x0101021B, 0x10, 1, None),
+                        ],
+                    ),
+                    ("start", "", "application", [allow_false]),
+                    ("end", "", "application"),
+                    ("end", "", "manifest"),
+                    ("ns_end", "android", ANDROID_NS),
+                ]
+            ),
+        )
+        assert_fail(
+            "L1: <uses-permission> out-of-order non-zero resource IDs rejected",
+            wrap_manifest(
+                [allow_false],
+                extra_children=[
+                    (
+                        "start",
+                        "",
+                        "uses-permission",
+                        [
+                            (ANDROID_NS, "maxSdkVersion", 0x01010271, 0x10, 34, None),
+                            (ANDROID_NS, "name", RES_ID_NAME, TYPE_STRING, "android.permission.VIBRATE", None),
+                        ],
+                    ),
+                    ("end", "", "uses-permission"),
+                ],
+            ),
+        )
+        assert_pass(
+            "L1: <manifest> with unmapped package (res_id=0) and ascending resource IDs passes",
+            _build_axml(
+                [
+                    ("ns_start", "android", ANDROID_NS),
+                    (
+                        "start",
+                        "",
+                        "manifest",
+                        [
+                            (ANDROID_NS, "versionCode", 0x0101021B, 0x10, 1, None),
+                            (ANDROID_NS, "versionName", 0x0101021C, TYPE_STRING, "1.0", None),
+                            ("", "package", None, TYPE_STRING, "io.github.wmdanor.keepasswm", None),
+                        ],
+                    ),
+                    ("start", "", "application", [allow_false]),
+                    ("end", "", "application"),
+                    ("end", "", "manifest"),
+                    ("ns_end", "android", ANDROID_NS),
+                ]
+            ),
+        )
+
+        # L2: Odd UTF-16 string pool entry offset rejected
+        utf16_axml = bytearray(wrap_manifest([allow_false], utf8=False))
+        # Root XML header is 8 bytes; string pool header is 28 bytes; first entry offset is at byte 36.
+        orig_off0 = struct.unpack_from("<I", utf16_axml, 36)[0]
+        struct.pack_into("<I", utf16_axml, 36, orig_off0 + 1)
+        assert_fail("L2: odd UTF-16 string pool entry offset rejected", bytes(utf16_axml))
+
+        # L3: Accurate dataExtractionRules error message (Android 12+ device-to-device transfer)
+        try:
+            verify_manifest_bytes(
+                wrap_manifest(
+                    [
+                        allow_false,
+                        (ANDROID_NS, "dataExtractionRules", RES_ID_DATA_EXTRACTION_RULES, 0x01, 0x7F150001, None),
+                    ]
+                )
+            )
+            print("FAIL [verify-apk-manifest --self-test] expected FAIL for dataExtractionRules wording check.", file=sys.stderr)
+            failed += 1
+        except ManifestError as exc:
+            msg = str(exc)
+            if "device-to-device transfer" in msg and "overrides allowBackup" not in msg:
+                passed += 1
+            else:
+                print(f"FAIL [verify-apk-manifest --self-test] inaccurate L3 error message: {msg}", file=sys.stderr)
+                failed += 1
+
+        # Helper to construct raw stored ZIP entry (LFH + data) and matching CD header.
+        def make_zip_pair(
+            cd_name: bytes,
+            data: bytes,
+            lfh_offset: int,
+            *,
+            lfh_name: bytes | None = None,
+            cd_extra: bytes = b"",
+        ) -> tuple[bytes, bytes]:
+            name_in_lfh = cd_name if lfh_name is None else lfh_name
+            crc = zlib.crc32(data) & 0xFFFFFFFF
+            lfh = struct.pack(
+                "<4sHHHHHIIIHH",
+                b"PK\x03\x04",
+                20,
+                0,
+                0,
+                0,
+                0,
+                crc,
+                len(data),
+                len(data),
+                len(name_in_lfh),
+                0,
+            ) + name_in_lfh + data
+            cd = struct.pack(
+                "<4sHHHHHHIIIHHHHHII",
+                b"PK\x01\x02",
+                20,
+                20,
+                0,
+                0,
+                0,
+                0,
+                crc,
+                len(data),
+                len(data),
+                len(cd_name),
+                len(cd_extra),
+                0,
+                0,
+                0,
+                0,
+                lfh_offset,
+            ) + cd_name + cd_extra
+            return lfh, cd
+
+        def make_eocd(cd_entries: int, cd_size: int, cd_offset: int, comment: bytes = b"") -> bytes:
+            return struct.pack(
+                "<4sHHHHIIH",
+                b"PK\x05\x06",
+                0,
+                0,
+                cd_entries,
+                cd_entries,
+                cd_size,
+                cd_offset,
+                len(comment),
+            ) + comment
+
+        def assert_apk_fail(name: str, apk_bytes: bytes, forbidden: Sequence[str] = ()) -> None:
+            nonlocal passed, failed
+            p = os.path.join(tmpdir, f"case_{passed}_{failed}.apk")
+            with open(p, "wb") as f:
+                f.write(apk_bytes)
+            try:
+                verify_apk(p, forbidden_permissions=forbidden)
+                print(f"FAIL [verify-apk-manifest --self-test] expected FAIL for '{name}', but passed.", file=sys.stderr)
+                failed += 1
+            except ManifestError:
+                passed += 1
+
+        def assert_apk_pass(name: str, apk_bytes: bytes, forbidden: Sequence[str] = ()) -> None:
+            nonlocal passed, failed
+            p = os.path.join(tmpdir, f"case_{passed}_{failed}.apk")
+            with open(p, "wb") as f:
+                f.write(apk_bytes)
+            try:
+                verify_apk(p, forbidden_permissions=forbidden)
+                passed += 1
+            except ManifestError as exc:
+                print(f"FAIL [verify-apk-manifest --self-test] expected PASS for '{name}', got: {exc}", file=sys.stderr)
+                failed += 1
+
+        # M1: Two-CD polyglot (real CD at cd_offset has allowBackup=true; decoy CD before EOCD is clean).
+        # Python zipfile computes concat = len(decoy_cd) and shifts header_offset by +concat, so
+        # the decoy CD stores lfh_offset = len(bad_lfh) - len(decoy_cd) to land squarely on good_lfh.
+        bad_lfh, bad_cd = make_zip_pair(b"AndroidManifest.xml", bad_axml, 0)
+        good_lfh, good_cd_dummy = make_zip_pair(b"AndroidManifest.xml", good_axml, len(bad_lfh))
+        decoy_cd_size = len(good_cd_dummy)
+        _, good_cd = make_zip_pair(b"AndroidManifest.xml", good_axml, len(bad_lfh) - decoy_cd_size)
+        real_cd_off = len(bad_lfh) + len(good_lfh)
+        polyglot_bytes = bad_lfh + good_lfh + bad_cd + good_cd + make_eocd(1, len(bad_cd), real_cd_off)
+        poly_path = os.path.join(tmpdir, "polyglot_backup.apk")
+        with open(poly_path, "wb") as f:
+            f.write(polyglot_bytes)
+        # Confirm this polyglot actually fools bare zipfile.ZipFile (returning good_axml).
+        with zipfile.ZipFile(poly_path, "r") as zf:
+            if zf.read("AndroidManifest.xml") != good_axml:
+                print("FAIL [verify-apk-manifest --self-test] M1 polyglot did not reproduce zipfile shift.", file=sys.stderr)
+                failed += 1
+            else:
+                passed += 1
+        assert_apk_fail("M1: two-CD polyglot APK (allowBackup=true in real CD, clean decoy CD)", polyglot_bytes)
+
+        # M1: Two-CD polyglot for NoNet (uses-permission-sdk-m INTERNET in real CD, clean decoy CD).
+        nonet_bad_axml = wrap_manifest(
+            [allow_false],
+            extra_children=[
+                (
+                    "start",
+                    "",
+                    "uses-permission-sdk-m",
+                    [(ANDROID_NS, "name", RES_ID_NAME, TYPE_STRING, "android.permission.INTERNET", "android.permission.INTERNET")],
+                ),
+                ("end", "", "uses-permission-sdk-m"),
+            ],
+        )
+        nb_lfh, nb_cd = make_zip_pair(b"AndroidManifest.xml", nonet_bad_axml, 0)
+        ng_lfh, ng_cd_dummy = make_zip_pair(b"AndroidManifest.xml", good_axml, len(nb_lfh))
+        _, ng_cd = make_zip_pair(b"AndroidManifest.xml", good_axml, len(nb_lfh) - len(ng_cd_dummy))
+        polyglot_nonet = nb_lfh + ng_lfh + nb_cd + ng_cd + make_eocd(1, len(nb_cd), len(nb_lfh) + len(ng_lfh))
+        poly_nonet_path = os.path.join(tmpdir, "polyglot_nonet.apk")
+        with open(poly_nonet_path, "wb") as f:
+            f.write(polyglot_nonet)
+        with zipfile.ZipFile(poly_nonet_path, "r") as zf:
+            if zf.read("AndroidManifest.xml") != good_axml:
+                print("FAIL [verify-apk-manifest --self-test] M1 NoNet polyglot did not reproduce zipfile shift.", file=sys.stderr)
+                failed += 1
+            else:
+                passed += 1
+        assert_apk_fail(
+            "M1: two-CD polyglot NoNet APK (uses-permission-sdk-m INTERNET in real CD, clean decoy CD)",
+            polyglot_nonet,
+            forbidden=("android.permission.INTERNET",),
+        )
+
+        # M1: Signed-style APK Signing Block gap before cd_offset (with contiguous CD immediately before EOCD) passes.
+        single_lfh, single_cd = make_zip_pair(b"AndroidManifest.xml", good_axml, 0)
+        fake_sig_block = struct.pack("<Q", 24) + (b"\x00" * 16) + struct.pack("<Q", 24) + b"APK Sig Block 42"
+        assert_apk_pass(
+            "M1: APK with signing-block gap before cd_offset passes when CD ends at EOCD",
+            single_lfh + fake_sig_block + single_cd + make_eocd(1, len(single_cd), len(single_lfh) + len(fake_sig_block)),
+        )
+
+        # M1: Comment, trailing extra EOCD, ZIP64 locator, ZIP64 sentinel, ZIP64 extra field, dup entry, LFH mismatch, case variant, NUL name, symlink
+        assert_apk_fail(
+            "M1: non-empty ZIP archive comment rejected",
+            single_lfh + single_cd + make_eocd(1, len(single_cd), len(single_lfh), comment=b"comment"),
+        )
+        assert_apk_fail(
+            "M1: trailing extra PK\\x05\\x06 after EOCD rejected",
+            single_lfh + single_cd + make_eocd(1, len(single_cd), len(single_lfh)) + b"PK\x05\x06" + (b"\x00" * 18),
+        )
+        zip64_loc = b"PK\x06\x07" + (b"\x00" * 16)
+        assert_apk_fail(
+            "M1: ZIP64 EOCD locator before EOCD rejected",
+            single_lfh + single_cd + zip64_loc + make_eocd(1, len(single_cd), len(single_lfh)),
+        )
+        assert_apk_fail(
+            "M1: ZIP64 0xFFFF sentinel in EOCD rejected",
+            single_lfh + single_cd + make_eocd(0xFFFF, len(single_cd), len(single_lfh)),
+        )
+        z64_lfh, z64_cd = make_zip_pair(
+            b"AndroidManifest.xml",
+            good_axml,
+            0,
+            cd_extra=struct.pack("<HHQ", 0x0001, 8, len(good_axml)),
+        )
+        assert_apk_fail(
+            "M1: ZIP64 extra field (0x0001) in central directory rejected",
+            z64_lfh + z64_cd + make_eocd(1, len(z64_cd), len(z64_lfh)),
+        )
+        dex1_lfh, dex1_cd = make_zip_pair(b"classes.dex", b"dex1", len(single_lfh))
+        dex2_lfh, dex2_cd = make_zip_pair(b"classes.dex", b"dex2", len(single_lfh) + len(dex1_lfh))
+        assert_apk_fail(
+            "M1: duplicate non-manifest ZIP entry rejected",
+            single_lfh + dex1_lfh + dex2_lfh + single_cd + dex1_cd + dex2_cd + make_eocd(
+                3, len(single_cd) + len(dex1_cd) + len(dex2_cd), len(single_lfh) + len(dex1_lfh) + len(dex2_lfh)
+            ),
+        )
+        mm_lfh, mm_cd = make_zip_pair(b"AndroidManifest.xml", good_axml, 0, lfh_name=b"OtherManifest_1.xml")
+        assert_apk_fail(
+            "M1: mismatched LFH filename rejected",
+            mm_lfh + mm_cd + make_eocd(1, len(mm_cd), len(mm_lfh)),
+        )
+        cv_lfh, cv_cd = make_zip_pair(b"androidmanifest.xml", bad_axml, len(single_lfh))
+        assert_apk_fail(
+            "M1: case-variant androidmanifest.xml entry rejected",
+            single_lfh + cv_lfh + single_cd + cv_cd + make_eocd(
+                2, len(single_cd) + len(cv_cd), len(single_lfh) + len(cv_lfh)
+            ),
+        )
+        nul_lfh, nul_cd = make_zip_pair(b"assets/a\x00b", b"x", len(single_lfh))
+        assert_apk_fail(
+            "M1: NUL byte in ZIP entry filename rejected",
+            single_lfh + nul_lfh + single_cd + nul_cd + make_eocd(
+                2, len(single_cd) + len(nul_cd), len(single_lfh) + len(nul_lfh)
+            ),
+        )
+        sym_apk = os.path.join(tmpdir, "sym.apk")
+        os.symlink(ok_apk, sym_apk)
+        try:
+            verify_apk(sym_apk)
+            print("FAIL [verify-apk-manifest --self-test] expected FAIL for symlink APK, but passed.", file=sys.stderr)
+            failed += 1
+        except ManifestError:
+            passed += 1
 
     if failed:
         print(f"FAIL [verify-apk-manifest --self-test]: {failed} failed, {passed} passed.", file=sys.stderr)
