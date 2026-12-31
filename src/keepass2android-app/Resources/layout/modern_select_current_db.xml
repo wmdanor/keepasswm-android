@@ -41,7 +41,7 @@
                 android:layout_gravity="center"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_modern_key_24"
-                app:tint="@color/modern_accent_primary" />
+                app:tint="@color/modern_text_primary" />
         </FrameLayout>
 
         <LinearLayout

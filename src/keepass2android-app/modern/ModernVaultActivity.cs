@@ -633,8 +633,8 @@ namespace keepass2android.modern
           App.Kp2a.ShowMessage(this, GetString(Resource.String.FileReadOnlyMessagePre), MessageSeverity.Warning);
       };
       FindViewById(Resource.Id.btn_tools_sync_status)!.Click += (s, e) => ShowSyncStatusDialog();
-      FindViewById(Resource.Id.btn_tools_db_settings)!.Click += (s, e) => DatabaseSettingsActivity.Launch(this);
-      FindViewById(Resource.Id.btn_tools_app_settings)!.Click += (s, e) => AppSettingsActivity.Launch(this);
+      FindViewById(Resource.Id.btn_tools_db_settings)!.Click += (s, e) => DatabaseSettingsActivity.LaunchDatabaseSettings(this);
+      FindViewById(Resource.Id.btn_tools_app_settings)!.Click += (s, e) => AppSettingsActivity.LaunchAppSettings(this);
       FindViewById(Resource.Id.btn_tools_classic)!.Click += (s, e) => SwitchToClassicUi();
 
       if (FindViewById<TextView>(Resource.Id.modern_tools_version_label) is TextView versionFooter)
@@ -3123,10 +3123,10 @@ namespace keepass2android.modern
             ShowSftpVaultBootstrapDialog();
             break;
           case IdDbSettings:
-            DatabaseSettingsActivity.Launch(this);
+            DatabaseSettingsActivity.LaunchDatabaseSettings(this);
             break;
           case IdAppSettings:
-            AppSettingsActivity.Launch(this);
+            AppSettingsActivity.LaunchAppSettings(this);
             break;
           case IdClassic:
             SwitchToClassicUi();
@@ -3172,9 +3172,8 @@ namespace keepass2android.modern
       if (db == null)
         return;
 
-      // Under Calm Sync (#75), the top-bar icon only appears when sync is active or needs
-      // attention (pending edits, conflict, offline, or error), so tapping it opens the full
-      // status & Merge check dialog with one-tap Sync Now / Retry / Cancel actions.
+      // Tapping the top-bar sync icon opens the full status & merge check dialog with
+      // one-tap Sync Now / Retry / Cancel actions.
       ShowSyncStatusDialog();
     }
 
@@ -3235,6 +3234,11 @@ namespace keepass2android.modern
 
       switch (indicatorKind)
       {
+        case TopBarSyncIndicatorKind.Synced:
+          iconDrawableRes = Resource.Drawable.ic_modern_sync_ok_24;
+          iconTintRes = Resource.Color.modern_success;
+          descRes = Resource.String.modern_sync_state_synced;
+          break;
         case TopBarSyncIndicatorKind.Syncing:
           iconDrawableRes = Resource.Drawable.ic_modern_sync_running_24;
           iconTintRes = Resource.Color.modern_accent_primary;

@@ -665,7 +665,7 @@ namespace Kp2aModern.Tests
     }
 
     [Theory]
-    [InlineData(DetailedSyncStatus.Synced, TopBarSyncIndicatorKind.Hidden, false)]
+    [InlineData(DetailedSyncStatus.Synced, TopBarSyncIndicatorKind.Synced, true)]
     [InlineData(DetailedSyncStatus.NeverSynced, TopBarSyncIndicatorKind.Hidden, false)]
     [InlineData(DetailedSyncStatus.Syncing, TopBarSyncIndicatorKind.Syncing, true)]
     [InlineData(DetailedSyncStatus.LocalChanged, TopBarSyncIndicatorKind.Pending, true)]
@@ -677,7 +677,7 @@ namespace Kp2aModern.Tests
     [InlineData(DetailedSyncStatus.SaveFailed, TopBarSyncIndicatorKind.Error, true)]
     [InlineData(DetailedSyncStatus.SaveChangesLost, TopBarSyncIndicatorKind.Error, true)]
     [InlineData(DetailedSyncStatus.Error, TopBarSyncIndicatorKind.Error, true)]
-    public void CalmTopBarSyncIndicator_HidesHealthyAndSurfacesActiveOrAttentionStates(
+    public void TopBarSyncIndicator_HidesNeverSyncedAndSurfacesSyncedActiveOrAttentionStates(
         DetailedSyncStatus status,
         TopBarSyncIndicatorKind expectedKind,
         bool expectedVisible)
@@ -687,7 +687,7 @@ namespace Kp2aModern.Tests
     }
 
     [Fact]
-    public void CalmTopBarSyncIndicator_CoversAllDetailedSyncStatusValuesAndUnknownFallback()
+    public void TopBarSyncIndicator_CoversAllDetailedSyncStatusValuesAndUnknownFallback()
     {
       foreach (DetailedSyncStatus status in Enum.GetValues<DetailedSyncStatus>())
       {
@@ -695,9 +695,13 @@ namespace Kp2aModern.Tests
         bool shouldShow = SyncStatusEvaluator.ShouldShowTopBarSyncIndicator(status);
         Assert.Equal(kind != TopBarSyncIndicatorKind.Hidden, shouldShow);
 
-        if (status == DetailedSyncStatus.Synced || status == DetailedSyncStatus.NeverSynced)
+        if (status == DetailedSyncStatus.NeverSynced)
         {
           Assert.Equal(TopBarSyncIndicatorKind.Hidden, kind);
+        }
+        else if (status == DetailedSyncStatus.Synced)
+        {
+          Assert.Equal(TopBarSyncIndicatorKind.Synced, kind);
         }
         else
         {
@@ -705,9 +709,21 @@ namespace Kp2aModern.Tests
         }
       }
 
-      // Unknown out-of-range enum values stay calm/hidden
+      // Unknown out-of-range enum values stay hidden
       Assert.Equal(TopBarSyncIndicatorKind.Hidden, SyncStatusEvaluator.GetTopBarIndicatorKind((DetailedSyncStatus)999));
       Assert.False(SyncStatusEvaluator.ShouldShowTopBarSyncIndicator((DetailedSyncStatus)999));
+    }
+
+    [Theory]
+    [InlineData("com.jcraft.jsch.JSchException: channel is not opened.")]
+    [InlineData("Channel is broken")]
+    [InlineData("failed to send channel request")]
+    [InlineData("socket is not established")]
+    [InlineData("Failed to open SSH exec sync streams.")]
+    [InlineData("Unexpected end of stream")]
+    public void ClassifyError_TreatsJschChannelDropsAndStreamFailuresAsServerUnreachable(string message)
+    {
+      Assert.Equal(SyncErrorKind.ServerUnreachable, SyncStatusEvaluator.ClassifyError(null, message));
     }
   }
 }

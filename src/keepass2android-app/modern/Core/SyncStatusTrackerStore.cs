@@ -518,6 +518,34 @@ namespace keepass2android.modern.Core
       }
     }
 
+    public bool ClearErrorOnPushRecovered(
+        string? rawPath,
+        Func<bool> isWriteAllowed,
+        string? observedServerHash,
+        DateTime nowLocal)
+    {
+      string? hashedKey = ComputeKeyHash(rawPath);
+      if (string.IsNullOrEmpty(hashedKey))
+        return false;
+
+      lock (_syncLock)
+      {
+        if (!isWriteAllowed())
+          return false;
+
+        if (!_entries.TryGetValue(hashedKey!, out var entry) || entry.IsSyncing || entry.ErrorKind == SyncErrorKind.None)
+          return false;
+
+        entry.ErrorKind = SyncErrorKind.None;
+        entry.ObservedServerChanged = false;
+        entry.LastMessage = null;
+        if (!string.IsNullOrWhiteSpace(observedServerHash))
+          entry.ObservedServerHash = observedServerHash.Trim();
+        entry.LastUpdatedLocal = nowLocal;
+        return true;
+      }
+    }
+
     private long EffectiveScrubSequenceLocked(Entry entry)
     {
       return Math.Max(_globalScrubSequence, entry.ScrubSequence);

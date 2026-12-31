@@ -457,8 +457,6 @@
     <string name="modern_about_title">About KeePassWM</string>
     <string name="modern_about_tagline">Modern KeePass vault client for Android</string>
     <string name="modern_about_version_format">Version %1$s (build %2$d)</string>
-    <string name="modern_about_edition_net">Standard Edition (Net)</string>
-    <string name="modern_about_edition_nonet">Offline Edition (NoNet)</string>
     <string name="modern_about_package_label">Package ID</string>
     <string name="modern_about_core_label">Sync &amp; Merge Core</string>
     <string name="modern_about_links_section">Project Links</string>

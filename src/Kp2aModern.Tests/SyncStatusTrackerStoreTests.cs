@@ -243,5 +243,60 @@ namespace Kp2aModern.Tests
       Assert.False(store.IsSyncing(dbA));
       Assert.False(store.IsSyncing(dbB));
     }
+
+    [Fact]
+    public void ClearErrorOnPushRecovered_ClearsStaleErrorWithoutTouchingLastSyncedLocalAndNoOpsWhenCleanOrLocked()
+    {
+      var store = new SyncStatusTrackerStore();
+      string dbUrl = "sftp://host/vault.kdbx";
+      var tSynced = new DateTime(2026, 12, 31, 10, 0, 0, DateTimeKind.Local);
+      var tError = tSynced.AddMinutes(5);
+      var tRecovered = tSynced.AddMinutes(10);
+
+      // No-op when entry does not exist yet
+      Assert.False(store.ClearErrorOnPushRecovered(dbUrl, () => true, "hash1", tRecovered));
+
+      // Establish LastSyncedLocal baseline
+      Assert.True(store.ReportSynced(dbUrl, () => true, "Synced", "hash1", tSynced, 1_000));
+      // No-op when no error is recorded
+      Assert.False(store.ClearErrorOnPushRecovered(dbUrl, () => true, "hash2", tRecovered));
+      Assert.Equal("hash1", store.GetRecordSnapshot(dbUrl)?.ObservedServerHash);
+
+      // Record stale push error and stale ObservedServerChanged flag
+      Assert.True(store.ReportOutOfSync(dbUrl, () => true, null, "hash1", observedServerChanged: true, tError));
+      Assert.True(store.ReportError(dbUrl, () => true, "channel is not opened", null, tError));
+      Assert.Equal(SyncErrorKind.ServerUnreachable, store.GetRecordedErrorKind(dbUrl));
+      Assert.True(store.GetRecordSnapshot(dbUrl)?.ObservedServerChanged);
+
+      // Locked / write disallowed must be a no-op
+      Assert.False(store.ClearErrorOnPushRecovered(dbUrl, () => false, "hash2", tRecovered));
+      Assert.Equal(SyncErrorKind.ServerUnreachable, store.GetRecordedErrorKind(dbUrl));
+
+      // Active in-flight sync must be a no-op
+      store.ReportSyncStarted(dbUrl, 2_000);
+      Assert.False(store.ClearErrorOnPushRecovered(dbUrl, () => true, "hash2", tRecovered));
+      Assert.Equal(SyncErrorKind.ServerUnreachable, store.GetRecordedErrorKind(dbUrl));
+      Assert.True(store.ReportSyncCanceled(dbUrl, tError));
+
+      // Push recovery clears error, message, and ObservedServerChanged; updates hash and LastUpdatedLocal; preserves LastSyncedLocal
+      Assert.True(store.ClearErrorOnPushRecovered(dbUrl, () => true, "  hash2  ", tRecovered));
+      SyncTrackerRecordSnapshot? snap = store.GetRecordSnapshot(dbUrl);
+      Assert.NotNull(snap);
+      Assert.Equal(SyncErrorKind.None, snap!.ErrorKind);
+      Assert.False(snap.ObservedServerChanged);
+      Assert.Null(snap.LastMessage);
+      Assert.Equal("hash2", snap.ObservedServerHash);
+      Assert.Equal(tRecovered, snap.LastUpdatedLocal);
+      Assert.Equal(tSynced, snap.LastSyncedLocal);
+
+      // Blank hash leaves existing ObservedServerHash intact
+      Assert.True(store.ReportError(dbUrl, () => true, "unexpected end of stream", null, tRecovered.AddMinutes(1)));
+      Assert.True(store.ClearErrorOnPushRecovered(dbUrl, () => true, "   ", tRecovered.AddMinutes(2)));
+      Assert.Equal("hash2", store.GetRecordSnapshot(dbUrl)?.ObservedServerHash);
+      Assert.Equal(tSynced, store.GetRecordSnapshot(dbUrl)?.LastSyncedLocal);
+
+      // Calling again when clean is a no-op
+      Assert.False(store.ClearErrorOnPushRecovered(dbUrl, () => true, "hash3", tRecovered.AddMinutes(3)));
+    }
   }
 }

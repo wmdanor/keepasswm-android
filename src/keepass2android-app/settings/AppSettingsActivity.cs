@@ -1656,9 +1656,18 @@ namespace keepass2android
       //SupportFragmentManager.AddOnBackStackChangedListener(this);
     }
 
+    internal const string InitialScreenApp = "app";
+
     public static void Launch(Context ctx)
     {
       ctx.StartActivity(new Intent(ctx, typeof(AppSettingsActivity)));
+    }
+
+    public static void LaunchAppSettings(Context ctx)
+    {
+      var intent = new Intent(ctx, typeof(AppSettingsActivity));
+      intent.PutExtra(DatabaseSettingsActivity.ExtraInitialScreen, InitialScreenApp);
+      ctx.StartActivity(intent);
     }
 
     protected override void OnCreate(Bundle savedInstanceState)
@@ -1708,7 +1717,12 @@ namespace keepass2android
     /// <summary>
     /// The preference screen shown when the activity is started.
     /// </summary>
-    protected virtual AndroidX.Fragment.App.Fragment CreateInitialFragment() => new MainPreferenceFragment();
+    protected virtual AndroidX.Fragment.App.Fragment CreateInitialFragment()
+    {
+      return string.Equals(Intent?.GetStringExtra(DatabaseSettingsActivity.ExtraInitialScreen), InitialScreenApp, StringComparison.Ordinal)
+          ? new SettingsFragmentApp()
+          : new MainPreferenceFragment();
+    }
 
 
     public bool OnPreferenceStartFragment(PreferenceFragmentCompat caller, Preference pref)

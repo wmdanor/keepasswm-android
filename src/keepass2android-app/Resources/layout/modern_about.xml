@@ -87,7 +87,7 @@
                             android:layout_gravity="center"
                             android:importantForAccessibility="no"
                             android:src="@drawable/ic_modern_vault_24"
-                            app:tint="@color/modern_accent_primary" />
+                            app:tint="@color/modern_text_primary" />
                     </FrameLayout>
 
                     <LinearLayout
@@ -113,35 +113,13 @@
                     </LinearLayout>
                 </LinearLayout>
 
-                <LinearLayout
+                <TextView
+                    android:id="@+id/modern_about_version"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/modern_about_version"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:textAppearance="@style/TextAppearance.Kp2a.ModernMonoValue"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:id="@+id/modern_about_edition_pill"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/modern_pill_bg"
-                        android:paddingStart="10dp"
-                        android:paddingTop="3dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="3dp"
-                        android:textColor="@color/modern_on_accent_soft"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                    android:textAppearance="@style/TextAppearance.Kp2a.ModernMonoValue"
+                    android:textSize="13sp" />
 
                 <View
                     android:layout_width="match_parent"

@@ -224,13 +224,41 @@ namespace keepass2android.modern
       if (db?.KpDatabase == null)
         return;
 
-      db.DrawableFactory.AssignDrawableTo(imageView, context, db.KpDatabase, iconId, customIconUuid ?? PwUuid.Zero, forGroup);
-
       bool isCustomIcon = customIconUuid != null && !customIconUuid.Equals(PwUuid.Zero);
       if (!isCustomIcon && db.DrawableFactory.IsWhiteIconSet)
       {
+        if (TryGetModernVectorForPwIcon(iconId, forGroup, out int drawableResId))
+        {
+          imageView.SetImageResource(drawableResId);
+        }
+        else
+        {
+          db.DrawableFactory.AssignDrawableTo(imageView, context, db.KpDatabase, iconId, customIconUuid ?? PwUuid.Zero, forGroup);
+        }
         imageView.SetColorFilter(ColorToken(context, Resource.Color.modern_text_primary), PorterDuff.Mode.SrcIn!);
+        return;
       }
+
+      db.DrawableFactory.AssignDrawableTo(imageView, context, db.KpDatabase, iconId, customIconUuid ?? PwUuid.Zero, forGroup);
+    }
+
+    private static bool TryGetModernVectorForPwIcon(PwIcon iconId, bool forGroup, out int drawableResId)
+    {
+      _ = forGroup;
+      drawableResId = iconId switch
+      {
+        PwIcon.Key => Resource.Drawable.ic_modern_key_24,
+        PwIcon.World => Resource.Drawable.ic_modern_globe_24,
+        PwIcon.Identity => Resource.Drawable.ic_modern_id_card_24,
+        PwIcon.Console => Resource.Drawable.ic_modern_terminal_24,
+        PwIcon.Homebanking => Resource.Drawable.ic_modern_landmark_24,
+        PwIcon.TrashBin => Resource.Drawable.ic_modern_trash_24,
+        PwIcon.Note => Resource.Drawable.ic_modern_note_24,
+        PwIcon.Folder or PwIcon.FolderOpen => Resource.Drawable.ic_modern_folders_24,
+        PwIcon.Money => Resource.Drawable.ic_modern_credit_card_24,
+        _ => 0
+      };
+      return drawableResId != 0;
     }
   }
 

@@ -6,6 +6,7 @@ KeePassWM for Android is an unofficial fork of [Keepass2Android](https://github.
 
 - **Project:** [Lucide](https://lucide.dev) (`https://github.com/lucide-icons/lucide`)
 - **Files:** `src/keepass2android-app/Resources/drawable/ic_modern_*.xml`
+- **Additional icons added for vault items and templates:** `credit-card` (`ic_modern_credit_card_24.xml`), `landmark` (`ic_modern_landmark_24.xml`), `sticky-note` (`ic_modern_note_24.xml`), `globe` (`ic_modern_globe_24.xml`), `id-card` (`ic_modern_id_card_24.xml`), `terminal` (`ic_modern_terminal_24.xml`)
 - **License:** ISC License (GPL-3.0 compatible)
 
 ```text

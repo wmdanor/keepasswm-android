@@ -32,7 +32,7 @@ using keepass2android.modern.Core;
 namespace keepass2android.modern
 {
   /// <summary>
-  /// Cohesive Modern About screen displaying KeePassWM version/build, package edition,
+  /// Cohesive Modern About screen displaying KeePassWM version/build, package ID,
   /// sync/merge core diagnostics, Lucide ISC and upstream Keepass2Android attributions,
   /// and strictly validated HTTPS project links.
   /// </summary>
@@ -117,15 +117,6 @@ namespace keepass2android.modern
 
       if (FindViewById<TextView>(Resource.Id.modern_about_version) is TextView versionView)
         versionView.Text = GetString(Resource.String.modern_about_version_format, versionName, versionCode);
-
-      if (FindViewById<TextView>(Resource.Id.modern_about_edition_pill) is TextView editionView)
-      {
-#if NoNet
-        editionView.Text = GetString(Resource.String.modern_about_edition_nonet);
-#else
-        editionView.Text = GetString(Resource.String.modern_about_edition_net);
-#endif
-      }
 
       if (FindViewById<TextView>(Resource.Id.modern_about_package_id) is TextView pkgView)
         pkgView.Text = PackageName ?? string.Empty;

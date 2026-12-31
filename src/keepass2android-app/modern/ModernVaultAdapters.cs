@@ -402,7 +402,7 @@ namespace keepass2android.modern
         holder.Icon.SetImageResource(resId);
         int tintColorRes = (item.HighlightDangerCount && item.Count > 0)
             ? Resource.Color.modern_danger
-            : Resource.Color.modern_accent_primary;
+            : Resource.Color.modern_text_primary;
         holder.Icon.SetColorFilter(new Android.Graphics.Color(ContextCompat.GetColor(_context, tintColorRes)));
       }
     }

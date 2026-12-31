@@ -146,9 +146,19 @@ namespace keepass2android
   public class DatabaseSettingsActivity : LockCloseActivity, PreferenceFragmentCompat.IOnPreferenceStartFragmentCallback
   {
 
+    internal const string ExtraInitialScreen = "keepass2android.extra.INITIAL_SETTINGS_SCREEN";
+    internal const string InitialScreenDatabase = "database";
+
     public static void Launch(Activity ctx)
     {
       ctx.StartActivity(new Intent(ctx, typeof(DatabaseSettingsActivity)));
+    }
+
+    public static void LaunchDatabaseSettings(Activity ctx)
+    {
+      var intent = new Intent(ctx, typeof(DatabaseSettingsActivity));
+      intent.PutExtra(ExtraInitialScreen, InitialScreenDatabase);
+      ctx.StartActivity(intent);
     }
 
     private ActivityDesign _design;
@@ -156,7 +166,14 @@ namespace keepass2android
     public DatabaseSettingsActivity()
     {
       _design = new ActivityDesign(this);
-      settingsFragmentManager = new SettingsFragmentManager(this);
+      settingsFragmentManager = new SettingsFragmentManager(this, CreateInitialFragment);
+    }
+
+    private AndroidX.Fragment.App.Fragment CreateInitialFragment()
+    {
+      return string.Equals(Intent?.GetStringExtra(ExtraInitialScreen), InitialScreenDatabase, StringComparison.Ordinal)
+          ? new settings.SettingsFragmentDatabase()
+          : new settings.MainPreferenceFragment();
     }
 
     protected override void OnCreate(Bundle savedInstanceState)
@@ -164,8 +181,11 @@ namespace keepass2android
       _design.ApplyTheme();
       base.OnCreate(savedInstanceState);
       new Util.InsetListener(FindViewById(Resource.Id.settings)).Apply();
-
-
+      if (savedInstanceState == null
+          && string.Equals(Intent?.GetStringExtra(ExtraInitialScreen), InitialScreenDatabase, StringComparison.Ordinal))
+      {
+        SetTitle(Resource.String.database);
+      }
     }
 
     public SettingsFragmentManager settingsFragmentManager;

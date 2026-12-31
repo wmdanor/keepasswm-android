@@ -241,6 +241,18 @@ namespace keepass2android.modern
       }
     }
 
+    public static void ClearErrorOnPushRecovered(IOConnectionInfo? ioc, string? observedServerHash)
+    {
+      if (Store.ClearErrorOnPushRecovered(
+          GetKey(ioc),
+          () => IsDatabaseOpenAndUnlocked(ioc),
+          observedServerHash,
+          DateTime.Now))
+      {
+        NotifyChanged();
+      }
+    }
+
     public static bool IsSyncing(Database? db)
     {
       if (db == null)
