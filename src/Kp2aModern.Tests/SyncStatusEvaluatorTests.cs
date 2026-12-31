@@ -663,5 +663,67 @@ namespace Kp2aModern.Tests
       Assert.True(r5.Length <= SyncStatusEvaluator.MaxStatusMessageRunes + 2);
       Assert.Equal(SyncErrorKind.SignInRefused, SyncStatusEvaluator.ClassifyError(null, "SSH key: no such file or directory"));
     }
+
+    [Theory]
+    [InlineData(DetailedSyncStatus.Synced, TopBarSyncIndicatorKind.Synced, true)]
+    [InlineData(DetailedSyncStatus.NeverSynced, TopBarSyncIndicatorKind.Hidden, false)]
+    [InlineData(DetailedSyncStatus.Syncing, TopBarSyncIndicatorKind.Syncing, true)]
+    [InlineData(DetailedSyncStatus.LocalChanged, TopBarSyncIndicatorKind.Pending, true)]
+    [InlineData(DetailedSyncStatus.ServerChanged, TopBarSyncIndicatorKind.Pending, true)]
+    [InlineData(DetailedSyncStatus.BothChanged, TopBarSyncIndicatorKind.Pending, true)]
+    [InlineData(DetailedSyncStatus.ServerUnreachable, TopBarSyncIndicatorKind.Offline, true)]
+    [InlineData(DetailedSyncStatus.ServerFileMissing, TopBarSyncIndicatorKind.Error, true)]
+    [InlineData(DetailedSyncStatus.SignInRefused, TopBarSyncIndicatorKind.Error, true)]
+    [InlineData(DetailedSyncStatus.SaveFailed, TopBarSyncIndicatorKind.Error, true)]
+    [InlineData(DetailedSyncStatus.SaveChangesLost, TopBarSyncIndicatorKind.Error, true)]
+    [InlineData(DetailedSyncStatus.Error, TopBarSyncIndicatorKind.Error, true)]
+    public void TopBarSyncIndicator_HidesNeverSyncedAndSurfacesSyncedActiveOrAttentionStates(
+        DetailedSyncStatus status,
+        TopBarSyncIndicatorKind expectedKind,
+        bool expectedVisible)
+    {
+      Assert.Equal(expectedKind, SyncStatusEvaluator.GetTopBarIndicatorKind(status));
+      Assert.Equal(expectedVisible, SyncStatusEvaluator.ShouldShowTopBarSyncIndicator(status));
+    }
+
+    [Fact]
+    public void TopBarSyncIndicator_CoversAllDetailedSyncStatusValuesAndUnknownFallback()
+    {
+      foreach (DetailedSyncStatus status in Enum.GetValues<DetailedSyncStatus>())
+      {
+        TopBarSyncIndicatorKind kind = SyncStatusEvaluator.GetTopBarIndicatorKind(status);
+        bool shouldShow = SyncStatusEvaluator.ShouldShowTopBarSyncIndicator(status);
+        Assert.Equal(kind != TopBarSyncIndicatorKind.Hidden, shouldShow);
+
+        if (status == DetailedSyncStatus.NeverSynced)
+        {
+          Assert.Equal(TopBarSyncIndicatorKind.Hidden, kind);
+        }
+        else if (status == DetailedSyncStatus.Synced)
+        {
+          Assert.Equal(TopBarSyncIndicatorKind.Synced, kind);
+        }
+        else
+        {
+          Assert.NotEqual(TopBarSyncIndicatorKind.Hidden, kind);
+        }
+      }
+
+      // Unknown out-of-range enum values stay hidden
+      Assert.Equal(TopBarSyncIndicatorKind.Hidden, SyncStatusEvaluator.GetTopBarIndicatorKind((DetailedSyncStatus)999));
+      Assert.False(SyncStatusEvaluator.ShouldShowTopBarSyncIndicator((DetailedSyncStatus)999));
+    }
+
+    [Theory]
+    [InlineData("com.jcraft.jsch.JSchException: channel is not opened.")]
+    [InlineData("Channel is broken")]
+    [InlineData("failed to send channel request")]
+    [InlineData("socket is not established")]
+    [InlineData("Failed to open SSH exec sync streams.")]
+    [InlineData("Unexpected end of stream")]
+    public void ClassifyError_TreatsJschChannelDropsAndStreamFailuresAsServerUnreachable(string message)
+    {
+      Assert.Equal(SyncErrorKind.ServerUnreachable, SyncStatusEvaluator.ClassifyError(null, message));
+    }
   }
 }

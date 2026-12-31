@@ -50,6 +50,16 @@ namespace keepass2android.modern.Core
     Other = 4
   }
 
+  public enum TopBarSyncIndicatorKind
+  {
+    Hidden = 0,
+    Synced = 1,
+    Syncing = 2,
+    Pending = 3,
+    Offline = 4,
+    Error = 5
+  }
+
   public sealed class SyncStatusInput
   {
     public bool HasSyncBaseline { get; init; }
@@ -179,6 +189,36 @@ namespace keepass2android.modern.Core
         DetailedSyncStatus.Error => "Sync failed",
         _ => "Not synced yet"
       };
+    }
+
+    /// <summary>
+    /// Top-bar sync indicator policy: hides the icon only when never synced, displays a static
+    /// green synced cloud when healthy/up-to-date, and surfaces animated or attention states when
+    /// sync is running, pending changes/conflict, offline, or in error.
+    /// </summary>
+    public static TopBarSyncIndicatorKind GetTopBarIndicatorKind(DetailedSyncStatus status)
+    {
+      return status switch
+      {
+        DetailedSyncStatus.NeverSynced => TopBarSyncIndicatorKind.Hidden,
+        DetailedSyncStatus.Synced => TopBarSyncIndicatorKind.Synced,
+        DetailedSyncStatus.Syncing => TopBarSyncIndicatorKind.Syncing,
+        DetailedSyncStatus.LocalChanged
+            or DetailedSyncStatus.ServerChanged
+            or DetailedSyncStatus.BothChanged => TopBarSyncIndicatorKind.Pending,
+        DetailedSyncStatus.ServerUnreachable => TopBarSyncIndicatorKind.Offline,
+        DetailedSyncStatus.ServerFileMissing
+            or DetailedSyncStatus.SignInRefused
+            or DetailedSyncStatus.SaveFailed
+            or DetailedSyncStatus.SaveChangesLost
+            or DetailedSyncStatus.Error => TopBarSyncIndicatorKind.Error,
+        _ => TopBarSyncIndicatorKind.Hidden
+      };
+    }
+
+    public static bool ShouldShowTopBarSyncIndicator(DetailedSyncStatus status)
+    {
+      return GetTopBarIndicatorKind(status) != TopBarSyncIndicatorKind.Hidden;
     }
 
     /// <summary>
@@ -1101,6 +1141,12 @@ namespace keepass2android.modern.Core
           "connection lost",
           "broken pipe",
           "software caused connection abort",
+          "channel is not opened",
+          "channel is broken",
+          "failed to send channel request",
+          "socket is not established",
+          "failed to open ssh exec sync",
+          "unexpected end of stream",
           "failed to connect",
           "could not connect",
           "cannot connect",

@@ -164,7 +164,6 @@ namespace keepass2android.modern
     private TextView _vaultBadge = null!;
     private View _syncButton = null!;
     private ImageView _syncIcon = null!;
-    private View _syncBadge = null!;
     private Android.Animation.ObjectAnimator? _syncAnimator;
     private ModernSyncState _lastRenderedSyncState = ModernSyncState.Idle;
     private ModernSyncAwareProgressUi? _quietProgressUi;
@@ -382,7 +381,6 @@ namespace keepass2android.modern
       _vaultBadge = FindViewById<TextView>(Resource.Id.vault_status_badge)!;
       _syncButton = FindViewById(Resource.Id.btn_sync_vault)!;
       _syncIcon = FindViewById<ImageView>(Resource.Id.btn_sync_vault_icon)!;
-      _syncBadge = FindViewById(Resource.Id.btn_sync_vault_badge)!;
 
       _detailPaneContainer = FindViewById(Resource.Id.modern_detail_pane_container);
       _detailEmptyView = FindViewById(Resource.Id.modern_detail_empty);
@@ -634,8 +632,9 @@ namespace keepass2android.modern
         else
           App.Kp2a.ShowMessage(this, GetString(Resource.String.FileReadOnlyMessagePre), MessageSeverity.Warning);
       };
-      FindViewById(Resource.Id.btn_tools_db_settings)!.Click += (s, e) => DatabaseSettingsActivity.Launch(this);
-      FindViewById(Resource.Id.btn_tools_app_settings)!.Click += (s, e) => AppSettingsActivity.Launch(this);
+      FindViewById(Resource.Id.btn_tools_sync_status)!.Click += (s, e) => ShowSyncStatusDialog();
+      FindViewById(Resource.Id.btn_tools_db_settings)!.Click += (s, e) => DatabaseSettingsActivity.LaunchDatabaseSettings(this);
+      FindViewById(Resource.Id.btn_tools_app_settings)!.Click += (s, e) => AppSettingsActivity.LaunchAppSettings(this);
       FindViewById(Resource.Id.btn_tools_classic)!.Click += (s, e) => SwitchToClassicUi();
 
       if (FindViewById<TextView>(Resource.Id.modern_tools_version_label) is TextView versionFooter)
@@ -645,7 +644,7 @@ namespace keepass2android.modern
         {
           try
           {
-            StartActivity(new Intent(this, typeof(AboutActivity)));
+            ModernAboutActivity.Launch(this);
           }
           catch (Exception ex)
           {
@@ -2292,28 +2291,28 @@ namespace keepass2android.modern
         {
           Title = "Favorites",
           Count = active.Count(s => s.IsFavorite),
-          DrawableResId = Resource.Drawable.baseline_favorite_24,
+          DrawableResId = Resource.Drawable.ic_modern_star_24,
           FilterKind = ModernFilterKind.Favorites
         },
         new ModernCategoryRowItem
         {
           Title = "Logins",
           Count = active.Count(s => string.IsNullOrEmpty(s.TemplateName) && string.IsNullOrEmpty(s.TemplateId)),
-          DrawableResId = Resource.Drawable.baseline_vpn_key_24,
+          DrawableResId = Resource.Drawable.ic_modern_key_24,
           FilterKind = ModernFilterKind.LoginItems
         },
         new ModernCategoryRowItem
         {
           Title = "Two-Factor (2FA)",
           Count = active.Count(s => s.HasTotp),
-          DrawableResId = Resource.Drawable.baseline_schedule_24,
+          DrawableResId = Resource.Drawable.ic_modern_totp_24,
           FilterKind = ModernFilterKind.OneTimePasswords
         },
         new ModernCategoryRowItem
         {
           Title = "Passkeys",
           Count = active.Count(s => s.HasPasskey),
-          DrawableResId = Resource.Drawable.baseline_fingerprint_24,
+          DrawableResId = Resource.Drawable.ic_modern_passkey_24,
           FilterKind = ModernFilterKind.Passkeys
         }
       };
@@ -2368,7 +2367,7 @@ namespace keepass2android.modern
           RowKind = ModernBrowseRowKind.NewFolder,
           Title = GetString(Resource.String.modern_new_folder_row),
           ShowCount = false,
-          DrawableResId = Resource.Drawable.baseline_create_new_folder_24
+          DrawableResId = Resource.Drawable.ic_modern_folder_plus_24
         });
       }
       if (folders.Count > 0)
@@ -2392,7 +2391,7 @@ namespace keepass2android.modern
           {
             Title = kv.Key,
             Count = kv.Value,
-            DrawableResId = Resource.Drawable.baseline_label_24,
+            DrawableResId = Resource.Drawable.ic_modern_tag_24,
             FilterKind = ModernFilterKind.Tag,
             TagName = kv.Key
           })
@@ -2408,7 +2407,7 @@ namespace keepass2android.modern
           Title = "Weak Passwords",
           Count = _weakCount,
           HighlightDangerCount = true,
-          DrawableResId = Resource.Drawable.ic_modern_tools_24,
+          DrawableResId = Resource.Drawable.ic_modern_watchtower_24,
           FilterKind = ModernFilterKind.WeakPasswords
         },
         new ModernCategoryRowItem
@@ -2416,7 +2415,7 @@ namespace keepass2android.modern
           Title = "Reused Passwords",
           Count = _reusedCount,
           HighlightDangerCount = true,
-          DrawableResId = Resource.Drawable.baseline_password_24,
+          DrawableResId = Resource.Drawable.ic_modern_shield_alert_24,
           FilterKind = ModernFilterKind.AllItems,
           ExtraHealthModeValue = (int)ExtraHealthFilterMode.Reused
         },
@@ -2425,7 +2424,7 @@ namespace keepass2android.modern
           Title = "Expired",
           Count = _expiredCount,
           HighlightDangerCount = true,
-          DrawableResId = Resource.Drawable.baseline_edit_calendar_24,
+          DrawableResId = Resource.Drawable.ic_modern_calendar_x_24,
           FilterKind = ModernFilterKind.Expired
         },
         new ModernCategoryRowItem
@@ -2433,7 +2432,7 @@ namespace keepass2android.modern
           Title = "Expiring Within 30 Days",
           Count = _expiringSoonCount,
           HighlightDangerCount = true,
-          DrawableResId = Resource.Drawable.baseline_access_time_24,
+          DrawableResId = Resource.Drawable.ic_modern_clock_24,
           FilterKind = ModernFilterKind.AllItems,
           ExtraHealthModeValue = (int)ExtraHealthFilterMode.ExpiringSoon
         }
@@ -2454,7 +2453,7 @@ namespace keepass2android.modern
           Title = "Recycle Bin",
           Subtitle = binSubtitle,
           Count = recycled,
-          DrawableResId = Resource.Drawable.baseline_delete_24,
+          DrawableResId = Resource.Drawable.ic_modern_trash_24,
           FilterKind = ModernFilterKind.RecycleBin,
           ShowRecycleBinMenu = db.CanWrite && hasBinContent
         });
@@ -2604,7 +2603,7 @@ namespace keepass2android.modern
       row.AddView(countPill);
 
       var chevron = new ImageView(this);
-      chevron.SetImageResource(Resource.Drawable.baseline_keyboard_arrow_right_24);
+      chevron.SetImageResource(Resource.Drawable.ic_modern_chevron_right_24);
       chevron.SetColorFilter(ModernUiWidgets.ColorToken(this, Resource.Color.modern_text_hint), Android.Graphics.PorterDuff.Mode.SrcIn);
       var chevLp = new LinearLayout.LayoutParams(ModernUiWidgets.Dp(this, 20), ModernUiWidgets.Dp(this, 20))
       {
@@ -2790,7 +2789,6 @@ namespace keepass2android.modern
           onOpenHistoryVersion: idx => EntryActivity.Launch(this, entry, -1, new NullTask(), null, idx),
           onExportAttachmentClicked: _ => EntryActivity.Launch(this, entry, 0, AppTask),
           onViewAttachmentClicked: _ => EntryActivity.Launch(this, entry, 0, AppTask),
-          onSaveAsTemplateClicked: db.CanWrite ? () => ModernTemplateEditorActivity.LaunchFromEntry(this, entry) : null,
           onRestoreRecycledClicked: db.CanWrite ? () => RestoreItemsDialogOrDirect(db, new List<IStructureItem> { entry }) : null,
           onDeletePermanentlyClicked: db.CanWrite ? () => ShowDeleteConfirmationDialog(db, new List<IStructureItem> { entry }) : null,
           onMoveRecycledClicked: db.CanWrite ? () => ShowMoveOrRestoreDialog(db, new List<IStructureItem> { entry }, isRestore: false) : null);
@@ -3073,6 +3071,8 @@ namespace keepass2android.modern
     private void ShowOverflowMenu(View anchor)
     {
       var popup = new PopupMenu(this, anchor);
+      const int IdSyncNow = 9;
+      const int IdSyncStatus = 10;
       const int IdSort = 1;
       const int IdCompact = 2;
       const int IdTemplates = 3;
@@ -3080,25 +3080,35 @@ namespace keepass2android.modern
       const int IdDbSettings = 4;
       const int IdAppSettings = 5;
       const int IdClassic = 6;
+      const int IdAbout = 11;
       const int IdDonate = 7;
 
-      popup.Menu.Add(0, IdSort, 0, Resource.String.sort_menu);
-      var compactItem = popup.Menu.Add(0, IdCompact, 1, Resource.String.modern_compact_mode_title);
+      popup.Menu.Add(0, IdSyncNow, 0, Resource.String.modern_sync_now);
+      popup.Menu.Add(0, IdSyncStatus, 1, Resource.String.modern_sync_status_menu);
+      popup.Menu.Add(0, IdSort, 2, Resource.String.sort_menu);
+      var compactItem = popup.Menu.Add(0, IdCompact, 3, Resource.String.modern_compact_mode_title);
       compactItem?.SetCheckable(true);
       compactItem?.SetChecked(UiInterfacePreference.IsCompactMode(this));
-      popup.Menu.Add(0, IdTemplates, 2, Resource.String.modern_manage_templates);
+      popup.Menu.Add(0, IdTemplates, 4, Resource.String.modern_manage_templates);
       if (ModernSftpVaultBridge.IsSftpSupported)
-        popup.Menu.Add(0, IdSftpVaultSync, 3, Resource.String.modern_sftp_bootstrap_menu);
-      popup.Menu.Add(0, IdDbSettings, 4, Resource.String.modern_database_settings);
-      popup.Menu.Add(0, IdAppSettings, 5, Resource.String.menu_app_settings);
-      popup.Menu.Add(0, IdClassic, 6, Resource.String.switch_to_classic_ui);
+        popup.Menu.Add(0, IdSftpVaultSync, 5, Resource.String.modern_sftp_bootstrap_menu);
+      popup.Menu.Add(0, IdDbSettings, 6, Resource.String.modern_database_settings);
+      popup.Menu.Add(0, IdAppSettings, 7, Resource.String.menu_app_settings);
+      popup.Menu.Add(0, IdClassic, 8, Resource.String.switch_to_classic_ui);
+      popup.Menu.Add(0, IdAbout, 9, Resource.String.modern_about_menu);
       if (Util.ShowDonateOption(this))
-        popup.Menu.Add(0, IdDonate, 7, Resource.String.menu_donate);
+        popup.Menu.Add(0, IdDonate, 10, Resource.String.menu_donate);
 
       popup.MenuItemClick += (s, args) =>
       {
-        switch (args.Item.ItemId)
+        switch (args.Item!.ItemId)
         {
+          case IdSyncNow:
+            SyncCurrentVault();
+            break;
+          case IdSyncStatus:
+            ShowSyncStatusDialog();
+            break;
           case IdSort:
             ShowSortDialog();
             break;
@@ -3113,13 +3123,16 @@ namespace keepass2android.modern
             ShowSftpVaultBootstrapDialog();
             break;
           case IdDbSettings:
-            DatabaseSettingsActivity.Launch(this);
+            DatabaseSettingsActivity.LaunchDatabaseSettings(this);
             break;
           case IdAppSettings:
-            AppSettingsActivity.Launch(this);
+            AppSettingsActivity.LaunchAppSettings(this);
             break;
           case IdClassic:
             SwitchToClassicUi();
+            break;
+          case IdAbout:
+            ModernAboutActivity.Launch(this);
             break;
           case IdDonate:
             Util.StartDonation(this);
@@ -3159,14 +3172,9 @@ namespace keepass2android.modern
       if (db == null)
         return;
 
-      var snapshot = ModernSyncStatusTracker.GetEffectiveSnapshot(db);
-      if (snapshot.SaveFailed || snapshot.SaveChangesLost || snapshot.IsSaving || ModernSyncStatusTracker.IsSyncing(db))
-      {
-        ShowSyncStatusDialog();
-        return;
-      }
-
-      SyncCurrentVault();
+      // Tapping the top-bar sync icon opens the full status & merge check dialog with
+      // one-tap Sync Now / Retry / Cancel actions.
+      ShowSyncStatusDialog();
     }
 
     private void SyncCurrentVault()
@@ -3203,52 +3211,64 @@ namespace keepass2android.modern
 
     private void UpdateSyncIndicator(bool animateTransitions)
     {
-      if (_syncIcon == null || _syncBadge == null || _syncButton == null)
+      if (_syncIcon == null || _syncButton == null)
         return;
 
       var snapshot = ModernSyncStatusTracker.GetEffectiveSnapshot(App.Kp2a.CurrentDb);
       var state = snapshot.State;
-      var previousState = _lastRenderedSyncState;
       _lastRenderedSyncState = state;
 
+      TopBarSyncIndicatorKind indicatorKind = SyncStatusEvaluator.GetTopBarIndicatorKind(snapshot.DetailedStatus);
+      if (indicatorKind == TopBarSyncIndicatorKind.Hidden)
+      {
+        StopSyncAnimator();
+        _syncButton.Visibility = ViewStates.Gone;
+        return;
+      }
+
+      _syncButton.Visibility = ViewStates.Visible;
+
+      int iconDrawableRes;
       int iconTintRes;
-      int? badgeColorRes = null;
       int descRes;
 
-      switch (state)
+      switch (indicatorKind)
       {
-        case ModernSyncState.Syncing:
+        case TopBarSyncIndicatorKind.Synced:
+          iconDrawableRes = Resource.Drawable.ic_modern_sync_ok_24;
+          iconTintRes = Resource.Color.modern_success;
+          descRes = Resource.String.modern_sync_state_synced;
+          break;
+        case TopBarSyncIndicatorKind.Syncing:
+          iconDrawableRes = Resource.Drawable.ic_modern_sync_running_24;
           iconTintRes = Resource.Color.modern_accent_primary;
           descRes = snapshot.IsSaving
               ? Resource.String.modern_sync_state_saving
               : Resource.String.modern_sync_state_syncing;
           break;
-        case ModernSyncState.Synced:
-          iconTintRes = Resource.Color.modern_success;
-          badgeColorRes = Resource.Color.modern_success;
-          descRes = Resource.String.modern_sync_state_synced;
-          break;
-        case ModernSyncState.OutOfSync:
+        case TopBarSyncIndicatorKind.Pending:
+          iconDrawableRes = Resource.Drawable.ic_modern_sync_pending_24;
           iconTintRes = Resource.Color.modern_warning;
-          badgeColorRes = Resource.Color.modern_warning;
           descRes = Resource.String.modern_sync_state_out_of_sync;
           break;
-        case ModernSyncState.Error:
+        case TopBarSyncIndicatorKind.Offline:
+          iconDrawableRes = Resource.Drawable.ic_modern_sync_offline_24;
           iconTintRes = Resource.Color.modern_text_secondary;
-          badgeColorRes = Resource.Color.modern_danger;
+          descRes = Resource.String.modern_sync_state_offline;
+          break;
+        case TopBarSyncIndicatorKind.Error:
+        default:
+          iconDrawableRes = Resource.Drawable.ic_modern_sync_error_24;
+          iconTintRes = Resource.Color.modern_danger;
           descRes = snapshot.SaveFailed
               ? Resource.String.modern_sync_state_save_failed
               : (snapshot.SaveChangesLost
                   ? Resource.String.modern_sync_state_save_lost
                   : Resource.String.modern_sync_state_error);
           break;
-        case ModernSyncState.Idle:
-        default:
-          iconTintRes = Resource.Color.modern_text_primary;
-          descRes = Resource.String.modern_sync_vault;
-          break;
       }
 
+      _syncIcon.SetImageResource(iconDrawableRes);
       AndroidX.Core.Widget.ImageViewCompat.SetImageTintList(
           _syncIcon,
           Android.Content.Res.ColorStateList.ValueOf(new Color(ContextCompat.GetColor(this, iconTintRes))));
@@ -3256,25 +3276,14 @@ namespace keepass2android.modern
           ? snapshot.DetailedStatusTitle
           : GetString(descRes);
 
-      if (badgeColorRes.HasValue)
-      {
-        _syncBadge.Visibility = ViewStates.Visible;
-        if (_syncBadge.Background?.Mutate() is Android.Graphics.Drawables.GradientDrawable gd)
-          gd.SetColor(ContextCompat.GetColor(this, badgeColorRes.Value));
-      }
-      else
-      {
-        _syncBadge.Visibility = ViewStates.Gone;
-      }
-
-      if (state == ModernSyncState.Syncing)
+      if (indicatorKind == TopBarSyncIndicatorKind.Syncing)
       {
         bool alreadySpinning = _syncAnimator != null && _syncAnimator.IsRunning && _syncAnimator.PropertyName == "rotation";
         if (!alreadySpinning)
         {
           StopSyncAnimator();
           _syncIcon.Alpha = 1f;
-          _syncAnimator = Android.Animation.ObjectAnimator.OfFloat(_syncIcon, "rotation", 0f, -360f);
+          _syncAnimator = Android.Animation.ObjectAnimator.OfFloat(_syncIcon, "rotation", 0f, 360f);
           if (_syncAnimator != null)
           {
             _syncAnimator.SetDuration(1100);
@@ -3284,7 +3293,7 @@ namespace keepass2android.modern
           }
         }
       }
-      else if (state == ModernSyncState.OutOfSync)
+      else if (indicatorKind == TopBarSyncIndicatorKind.Pending)
       {
         bool alreadyPulsing = _syncAnimator != null && _syncAnimator.IsRunning && _syncAnimator.PropertyName == "alpha";
         if (!alreadyPulsing)
@@ -3306,20 +3315,6 @@ namespace keepass2android.modern
         StopSyncAnimator();
         _syncIcon.Rotation = 0f;
         _syncIcon.Alpha = 1f;
-
-        if (animateTransitions && previousState == ModernSyncState.Syncing && state == ModernSyncState.Synced)
-        {
-          _syncIcon.Animate()
-              ?.ScaleX(1.18f)
-              ?.ScaleY(1.18f)
-              ?.SetDuration(130)
-              ?.WithEndAction(new Java.Lang.Runnable(() =>
-              {
-                if (!IsFinishing && !IsDestroyed)
-                  _syncIcon.Animate()?.ScaleX(1f)?.ScaleY(1f)?.SetDuration(130)?.Start();
-              }))
-              ?.Start();
-        }
       }
     }
 
@@ -3433,6 +3428,42 @@ namespace keepass2android.modern
           .SetTitle(Resource.String.modern_sync_status_title)
           .SetMessage(string.Join("\n", lines))
           .SetNegativeButton(Android.Resource.String.Ok, (s, e) => { });
+
+      int? dialogIconRes = snapshot.DetailedStatus switch
+      {
+        DetailedSyncStatus.Synced => Resource.Drawable.ic_modern_sync_ok_24,
+        DetailedSyncStatus.Syncing => Resource.Drawable.ic_modern_sync_running_24,
+        DetailedSyncStatus.LocalChanged
+            or DetailedSyncStatus.ServerChanged
+            or DetailedSyncStatus.BothChanged => Resource.Drawable.ic_modern_sync_pending_24,
+        DetailedSyncStatus.ServerUnreachable => Resource.Drawable.ic_modern_sync_offline_24,
+        DetailedSyncStatus.ServerFileMissing
+            or DetailedSyncStatus.SignInRefused
+            or DetailedSyncStatus.SaveFailed
+            or DetailedSyncStatus.SaveChangesLost
+            or DetailedSyncStatus.Error => Resource.Drawable.ic_modern_sync_error_24,
+        _ => null
+      };
+      if (dialogIconRes.HasValue)
+      {
+        int dialogTintRes = snapshot.DetailedStatus switch
+        {
+          DetailedSyncStatus.Synced => Resource.Color.modern_success,
+          DetailedSyncStatus.Syncing => Resource.Color.modern_accent_primary,
+          DetailedSyncStatus.LocalChanged
+              or DetailedSyncStatus.ServerChanged
+              or DetailedSyncStatus.BothChanged => Resource.Color.modern_warning,
+          DetailedSyncStatus.ServerUnreachable => Resource.Color.modern_text_secondary,
+          _ => Resource.Color.modern_danger
+        };
+        var rawDrawable = ContextCompat.GetDrawable(this, dialogIconRes.Value);
+        if (rawDrawable != null)
+        {
+          var tinted = AndroidX.Core.Graphics.Drawable.DrawableCompat.Wrap(rawDrawable.Mutate());
+          AndroidX.Core.Graphics.Drawable.DrawableCompat.SetTint(tinted, ContextCompat.GetColor(this, dialogTintRes));
+          builder.SetIcon(tinted);
+        }
+      }
 
       bool CanActOnDialogDb() =>
           !IsFinishing && !IsDestroyed && App.Kp2a.DatabaseIsUnlocked && !App.Kp2a.QuickLocked && App.Kp2a.CurrentDb == db;

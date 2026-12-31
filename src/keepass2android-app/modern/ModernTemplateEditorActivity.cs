@@ -44,7 +44,6 @@ namespace keepass2android.modern
   public class ModernTemplateEditorActivity : LockCloseActivity, IProgressUiProvider
   {
     private const string ExtraTemplateId = "modern_tmpl_id";
-    private const string ExtraSourceEntryUuid = "modern_tmpl_source_entry";
     private const string ExtraDuplicatePrefix = "modern_tmpl_duplicate";
 
     private static readonly ModernFieldType[] SelectableTypes =
@@ -116,13 +115,6 @@ namespace keepass2android.modern
       var i = new Intent(act, typeof(ModernTemplateEditorActivity));
       i.PutExtra(ExtraTemplateId, templateId);
       i.PutExtra(ExtraDuplicatePrefix, duplicate);
-      act.StartActivityForResult(i, 0);
-    }
-
-    public static void LaunchFromEntry(Activity act, PwEntry sourceEntry)
-    {
-      var i = new Intent(act, typeof(ModernTemplateEditorActivity));
-      i.PutExtra(ExtraSourceEntryUuid, sourceEntry.Uuid.ToHexString());
       act.StartActivityForResult(i, 0);
     }
 
@@ -206,16 +198,9 @@ namespace keepass2android.modern
 
       ModernTemplateDefinitionEdit? initialEdit = null;
       string? tmplId = Intent?.GetStringExtra(ExtraTemplateId);
-      string? sourceUuidHex = Intent?.GetStringExtra(ExtraSourceEntryUuid);
       bool duplicate = Intent?.GetBooleanExtra(ExtraDuplicatePrefix, false) ?? false;
 
-      if (!string.IsNullOrEmpty(sourceUuidHex))
-      {
-        var uuid = new PwUuid(MemUtil.HexStringToByteArray(sourceUuidHex));
-        if (db.EntriesById.TryGetValue(uuid, out var srcEntry) && srcEntry != null)
-          initialEdit = ModernTemplateDbAdapter.BuildTemplateEditFromEntry(db, srcEntry);
-      }
-      else if (!string.IsNullOrEmpty(tmplId))
+      if (!string.IsNullOrEmpty(tmplId))
       {
         initialEdit = ModernTemplateDbAdapter.GetTemplateEdit(db, tmplId);
         if (!duplicate

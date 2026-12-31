@@ -550,6 +550,12 @@ namespace keepass2android.modern
             isNetworkAllowed,
             new PendingRemoteStat(exists: true, sha256Hex: stat.Sha256HexUpper));
       }
+      else if (isInitialStat)
+      {
+        ModernSyncStatusTracker.ClearErrorOnPushRecovered(
+            ioc,
+            stat.Exists ? stat.Sha256HexUpper : null);
+      }
     }
 
     private void OnSyncStatusChanged(object? sender, EventArgs e)

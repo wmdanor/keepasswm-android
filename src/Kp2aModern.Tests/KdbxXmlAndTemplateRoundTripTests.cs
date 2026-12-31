@@ -114,56 +114,6 @@ namespace Kp2aModern.Tests
       Assert.Equal(bracedBytes, hexBytes);
     }
 
-    [Fact]
-    public void SaveEntryAsTemplate_StripsSecretsTotpPasskeysAndNotes_AndSurvivesXmlRoundTrip()
-    {
-      var liveEntryAttrs = new Dictionary<string, ModernStringValue>(StringComparer.Ordinal)
-      {
-        [ModernTemplateSchema.TitleKey] = new() { Value = "Prod AWS" },
-        [ModernTemplateSchema.UserNameKey] = new() { Value = "admin@prod.internal" },
-        [ModernTemplateSchema.PasswordKey] = new() { Value = "LiveSuperSecret!99", IsProtected = true },
-        [ModernTemplateSchema.UrlKey] = new() { Value = "https://console.aws.amazon.com" },
-        [ModernTemplateSchema.NotesKey] = new() { Value = "DO NOT SHARE: recovery codes inside" },
-        ["Account ID"] = new() { Value = "1234-5678-9012", IsProtected = false },
-        ["Access Key Secret"] = new() { Value = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", IsProtected = true },
-        ["otp"] = new() { Value = "otpauth://totp/AWS:admin?secret=JBSWY3DPEHPK3PXP", IsProtected = true },
-        ["TOTP Seed"] = new() { Value = "JBSWY3DPEHPK3PXP", IsProtected = true },
-        ["KPEX_PASSKEY_PRIVATE_KEY_PEM"] = new() { Value = "-----BEGIN PRIVATE KEY-----", IsProtected = true },
-        ["KPEX_PASSKEY_CREDENTIAL_ID"] = new() { Value = "cred-id-123" },
-        ["KP2A_URL_1"] = new() { Value = "https://signin.aws.amazon.com" }
-      };
-
-      string orderJson = CustomFieldOrderHelper.SerializeOrder(new[] { "Access Key Secret", "Account ID" })!;
-      var templateEdit = ModernTemplateSchema.BuildTemplateEditFromEntry(
-          "Prod AWS",
-          iconNumber: 3,
-          customIconUuidBytes: null,
-          entryAttributes: liveEntryAttrs,
-          existingTemplateSchema: null,
-          customFieldOrderJson: orderJson);
-
-      Assert.True(ModernTemplateSchema.SerializeTemplateAttributes(templateEdit, out var tmplAttrs, out string? error), error);
-      var xml = SerializeKdbx4EntryXml(Convert.ToBase64String(Guid.NewGuid().ToByteArray()), 3, tmplAttrs, null);
-      var (_, reloadedAttrs, _) = ParseKdbx4EntryXml(xml);
-
-      // Live secrets, TOTP keys, passkey keys, and personal notes must NEVER leak into template defaults
-      Assert.Equal(string.Empty, reloadedAttrs[ModernTemplateSchema.NotesKey].Value);
-      Assert.False(reloadedAttrs.ContainsKey(ModernTemplateSchema.PasswordKey));
-      Assert.False(reloadedAttrs.ContainsKey("Access Key Secret"));
-      Assert.False(reloadedAttrs.ContainsKey("otp"));
-      Assert.False(reloadedAttrs.ContainsKey("TOTP Seed"));
-      Assert.False(reloadedAttrs.ContainsKey("KPEX_PASSKEY_PRIVATE_KEY_PEM"));
-
-      var parsedFields = ModernTemplateSchema.ParseTemplateSchema(reloadedAttrs);
-      Assert.All(parsedFields, f => Assert.Equal(string.Empty, f.DefaultValue));
-      Assert.DoesNotContain(parsedFields, f => f.Key == "otp" || f.Key == "KPEX_PASSKEY_PRIVATE_KEY_PEM");
-
-      int secretPos = parsedFields.FindIndex(f => f.Key == "Access Key Secret");
-      int accPos = parsedFields.FindIndex(f => f.Key == "Account ID");
-      Assert.True(secretPos >= 0 && accPos == secretPos + 1);
-      Assert.True(parsedFields[secretPos].IsProtected);
-    }
-
     [Theory]
     [InlineData("JBSWY3DPEHPK3PXP", 6, 30, OtpAlgorithm.Sha1, false)]
     [InlineData("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 8, 60, OtpAlgorithm.Sha256, false)]

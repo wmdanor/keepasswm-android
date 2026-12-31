@@ -62,6 +62,46 @@ namespace keepass2android.modern.Core
     }
 
     /// <summary>
+    /// Validates that a URL is a well-formed absolute <c>https://</c> URI with a non-empty host
+    /// and no embedded userinfo or control characters (used for app-owned external links such as About).
+    /// </summary>
+    public static bool TryGetStrictHttpsUrl(string? rawUrl, out string normalizedUrl)
+    {
+      normalizedUrl = string.Empty;
+      if (string.IsNullOrWhiteSpace(rawUrl))
+        return false;
+
+      foreach (char c in rawUrl)
+      {
+        if (char.IsControl(c))
+          return false;
+      }
+
+      string trimmed = rawUrl.Trim();
+      foreach (char c in trimmed)
+      {
+        if (char.IsWhiteSpace(c) || c == '\\')
+          return false;
+      }
+
+      if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? parsed))
+        return false;
+
+      if (!string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        return false;
+
+      if (string.IsNullOrWhiteSpace(parsed.Host)
+          || !string.IsNullOrEmpty(parsed.UserInfo)
+          || (parsed.HostNameType != UriHostNameType.Dns
+              && parsed.HostNameType != UriHostNameType.IPv4
+              && parsed.HostNameType != UriHostNameType.IPv6))
+        return false;
+
+      normalizedUrl = parsed.AbsoluteUri;
+      return true;
+    }
+
+    /// <summary>
     /// Returns the scheme, or null if the text has none (including "host:port" and "www.").
     /// </summary>
     private static string? GetScheme(string url)

@@ -63,7 +63,6 @@ namespace keepass2android.modern
     private readonly Action? _onRemoveHistoryClicked;
     private readonly Action<string>? _onExportAttachmentClicked;
     private readonly Action<string>? _onViewAttachmentClicked;
-    private readonly Action? _onSaveAsTemplateClicked;
     private readonly Action? _onRestoreRecycledClicked;
     private readonly Action? _onMoveRecycledClicked;
     private readonly Action? _onDeletePermanentlyClicked;
@@ -101,7 +100,6 @@ namespace keepass2android.modern
         Action? onRemoveHistoryClicked = null,
         Action<string>? onExportAttachmentClicked = null,
         Action<string>? onViewAttachmentClicked = null,
-        Action? onSaveAsTemplateClicked = null,
         Action? onRestoreRecycledClicked = null,
         Action? onDeletePermanentlyClicked = null,
         Action? onMoveRecycledClicked = null)
@@ -119,7 +117,6 @@ namespace keepass2android.modern
       _onRemoveHistoryClicked = onRemoveHistoryClicked;
       _onExportAttachmentClicked = onExportAttachmentClicked;
       _onViewAttachmentClicked = onViewAttachmentClicked;
-      _onSaveAsTemplateClicked = onSaveAsTemplateClicked;
       _onRestoreRecycledClicked = onRestoreRecycledClicked;
       _onMoveRecycledClicked = onMoveRecycledClicked;
       _onDeletePermanentlyClicked = onDeletePermanentlyClicked;
@@ -513,7 +510,7 @@ namespace keepass2android.modern
         card.AddView(tagsText);
       }
 
-      if (_isEmbeddedPane && (_onEditClicked != null || _onOpenFullViewClicked != null || _onSaveAsTemplateClicked != null))
+      if (_isEmbeddedPane && (_onEditClicked != null || _onOpenFullViewClicked != null))
       {
         var embeddedActions = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
         embeddedActions.SetPadding(0, Dp(12), 0, 0);
@@ -529,14 +526,7 @@ namespace keepass2android.modern
         {
           var fullBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_open_full_view), isPrimary: false);
           fullBtn.Click += (s, e) => _onOpenFullViewClicked.Invoke();
-          embeddedActions.AddView(fullBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { MarginEnd = Dp(8) });
-        }
-
-        if (_onSaveAsTemplateClicked != null && _db.CanWrite)
-        {
-          var tmplBtn = CreateSmallButton(_activity.GetString(Resource.String.modern_new_template), isPrimary: false);
-          tmplBtn.Click += (s, e) => _onSaveAsTemplateClicked.Invoke();
-          embeddedActions.AddView(tmplBtn);
+          embeddedActions.AddView(fullBtn);
         }
 
         card.AddView(embeddedActions);
@@ -1487,7 +1477,7 @@ namespace keepass2android.modern
             row.Click += (s, e) => _onOpenHistoryVersion.Invoke(historyIdx);
 
             var chevron = new ImageView(_activity);
-            chevron.SetImageResource(Resource.Drawable.baseline_keyboard_arrow_right_24);
+            chevron.SetImageResource(Resource.Drawable.ic_modern_chevron_right_24);
             chevron.SetColorFilter(ColorToken(Resource.Color.modern_text_hint), Android.Graphics.PorterDuff.Mode.SrcIn);
             var chevLp = new LinearLayout.LayoutParams(Dp(20), Dp(20))
             {

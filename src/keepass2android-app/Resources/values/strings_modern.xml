@@ -62,7 +62,6 @@
     <string name="modern_new_item">New Item</string>
     <string name="modern_choose_template">Create New Item</string>
     <string name="modern_manage_templates">Manage Templates</string>
-    <string name="modern_save_as_template">Save Entry as Template…</string>
     <string name="modern_sync_vault">Sync Vault</string>
     <string name="modern_lock_vault">Lock Vault</string>
     <string name="modern_switch_database">Switch Database</string>
@@ -449,4 +448,24 @@
     <string name="modern_field_type_year_month">Card Expiry (MM/YY)</string>
     <string name="modern_field_default_date_hint">YYYY-MM-DD (optional)</string>
     <string name="modern_field_default_year_month_hint">YYYY-MM (optional)</string>
+
+    <!-- Calm Sync UI & Modern About Screen (#75 Wave 1) -->
+    <string name="modern_sync_status_menu">Sync Status &amp; Diagnostics…</string>
+    <string name="modern_sync_status_button">Sync Status &amp; Merge Check</string>
+    <string name="modern_sync_state_offline">Offline (server not reachable)</string>
+    <string name="modern_about_menu">About KeePassWM</string>
+    <string name="modern_about_title">About KeePassWM</string>
+    <string name="modern_about_tagline">Modern KeePass vault client for Android</string>
+    <string name="modern_about_version_format">Version %1$s (build %2$d)</string>
+    <string name="modern_about_package_label">Package ID</string>
+    <string name="modern_about_core_label">Sync &amp; Merge Core</string>
+    <string name="modern_about_links_section">Project Links</string>
+    <string name="modern_about_link_android">KeePassWM for Android (GitHub)</string>
+    <string name="modern_about_link_desktop">KeePassWM for Desktop (GitHub)</string>
+    <string name="modern_about_link_extension">KeePassWM Browser Extension (GitHub)</string>
+    <string name="modern_about_link_upstream">Upstream Keepass2Android (GitHub)</string>
+    <string name="modern_about_credits_section">Licenses &amp; Attributions</string>
+    <string name="modern_about_credits_fork">KeePassWM is an unofficial fork of Keepass2Android by Philipp Crocoll (GNU GPL v3.0), based on KeePass by Dominik Reichl.</string>
+    <string name="modern_about_credits_lucide">Modern UI icons by Lucide (https://lucide.dev), licensed under the ISC License. Portions copyright (c) Cole Bemis 2013–2026 (Feather, MIT); all other copyright (c) Lucide Contributors 2026.</string>
+    <string name="modern_about_credits_warranty">Distributed under the GNU General Public License v3.0 without any warranty.</string>
 </resources>
