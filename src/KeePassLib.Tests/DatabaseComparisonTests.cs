@@ -25,7 +25,6 @@ namespace KeePassLibTests
       var key = new CompositeKey();
       key.AddUserKey(new KcpPassword("test"));
       _phone.New(new IOConnectionInfo(), key, "db");
-      _phone.DataCipherUuid = KeePassLib.Cryptography.Cipher.ChaCha20Engine.ChaCha20Uuid;
       _phone.RootGroup.LastModificationTime = _phone.RootGroup.LocationChanged = Start;
       _group = new PwGroup(true, true, "Group", PwIcon.Folder) { LastModificationTime = Start, LocationChanged = Start };
       _phone.RootGroup.AddGroup(_group, true);

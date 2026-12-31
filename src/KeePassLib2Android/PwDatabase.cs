@@ -550,7 +550,7 @@ namespace KeePassLib
 
       DateTime dtNow = DateTime.UtcNow;
 
-      m_dtSettingsChanged = dtNow;
+      m_dtSettingsChanged = new DateTime(1, 1, 1, 0, 0, 0, DateTimeKind.Utc);
       m_strName = string.Empty;
       m_dtNameChanged = dtNow;
       m_strDesc = string.Empty;

@@ -537,8 +537,8 @@ namespace KeePassLibTests
       var overwriteCopy = liveTarget.CloneDeep();
       Assert.True(CustomDataMergeUtil.MergeInto(overwriteCopy, liveSource, PwMergeMethod.OverwriteExisting));
       Assert.Equal("new", overwriteCopy.Get("k1"));
-      Assert.False(overwriteCopy.Exists("k2"));
-      Assert.NotNull(overwriteCopy.Get(CustomDataMergeUtil.DeletedCustomDataKey));
+      Assert.Equal("keep", overwriteCopy.Get("k2"));
+      Assert.Null(overwriteCopy.Get(CustomDataMergeUtil.DeletedCustomDataKey));
     }
 
     // 9. MemoryProtection + Color + Name + Description + DefaultUserName symmetry & tie-breaks
@@ -1246,6 +1246,241 @@ namespace KeePassLibTests
           Assert.Equal(delSec.Value, delM[key]);
         }
       }
+    }
+
+    [Fact]
+    public void LoneSurrogates_ParseSerializeMergeCompareAndRecordDeletionFailSafe()
+    {
+      Assert.Empty(CustomDataMergeUtil.ParseTombstones("{\"\\ud800\":1766700000}"));
+      Assert.Empty(CustomDataMergeUtil.ParseTombstones("{\"\\udc00\":1766700000}"));
+
+      const string mixedSurrogateJson = "{\"\\ud800\":1766700000,\"valid_key\":1766700100}";
+      var parsed = CustomDataMergeUtil.ParseTombstones(mixedSurrogateJson);
+      Assert.Single(parsed);
+      Assert.Equal(1766700100L, parsed["valid_key"]);
+
+      // SerializeTombstones skips unpaired surrogate keys via strict UTF-8 validation.
+      var onlyBad = new SortedDictionary<string, long>(StringComparer.Ordinal)
+      {
+        ["\ud800"] = 1766700000L,
+        ["\udc00"] = 1766700001L,
+      };
+      Assert.Null(CustomDataMergeUtil.SerializeTombstones(onlyBad));
+
+      var mixedMap = new SortedDictionary<string, long>(StringComparer.Ordinal)
+      {
+        ["\ud800"] = 1766700000L,
+        ["valid_key"] = 1766700100L,
+      };
+      Assert.Equal("{\"valid_key\":1766700100}", CustomDataMergeUtil.SerializeTombstones(mixedMap));
+
+      // Full PwDatabase.MergeIn + DatabaseComparison + RecordDeletion complete without throwing.
+      PwDatabase target = CreateDb();
+      PwEntry targetEntry = AddEntry(target, "local-entry", BaseUtc);
+      CustomDataMergeUtil.SetAndClearTombstone(target.CustomData, "valid_key", "old", DateTimeOffset.FromUnixTimeSeconds(1766700000L).UtcDateTime);
+      CustomDataMergeUtil.SetAndClearTombstone(target.CustomData, "keep_me", "alive", DateTimeOffset.FromUnixTimeSeconds(1766700000L).UtcDateTime);
+      target.CustomData.Set(CustomDataMergeUtil.DeletedCustomDataKey, "{\"\\udc00\":1766700000}", null);
+
+      PwDatabase source = CreateDb();
+      PwEntry sourceEntry = AddEntry(source, "remote-entry", BaseUtc.AddSeconds(5));
+      source.Name = "Updated Name";
+      source.NameChanged = BaseUtc.AddSeconds(5);
+      var iconId = new PwUuid(true);
+      source.CustomIcons.Add(new PwCustomIcon(iconId, new byte[] { 7, 8, 9 }) { Name = "remote-icon", LastModificationTime = BaseUtc.AddSeconds(5) });
+      source.CustomData.Set(CustomDataMergeUtil.DeletedCustomDataKey, mixedSurrogateJson, null);
+
+      Assert.False(DatabaseComparison.ContainsAllChanges(target, source));
+      target.MergeIn(source, PwMergeMethod.Synchronize, null);
+
+      Assert.False(target.CustomData.Exists("valid_key"));
+      Assert.Equal("alive", target.CustomData.Get("keep_me"));
+      Assert.Equal("Updated Name", target.Name);
+      Assert.NotNull(target.RootGroup.FindEntry(targetEntry.Uuid, true));
+      Assert.NotNull(target.RootGroup.FindEntry(sourceEntry.Uuid, true));
+      Assert.Contains(target.CustomIcons, i => i.Uuid.Equals(iconId));
+
+      Assert.True(CustomDataMergeUtil.RecordDeletion(target.CustomData, "keep_me", DateTimeOffset.FromUnixTimeSeconds(1766700200L).UtcDateTime));
+      var afterDel = CustomDataMergeUtil.ParseTombstones(target.CustomData.Get(CustomDataMergeUtil.DeletedCustomDataKey));
+      Assert.Equal(2, afterDel.Count);
+      Assert.Equal(1766700100L, afterDel["valid_key"]);
+      Assert.Equal(1766700200L, afterDel["keep_me"]);
+    }
+
+    [Fact]
+    public void OrdinalDistinctCustomDataKeys_NfcNfdAndZeroWidthSpacePreserved()
+    {
+      const string nfcKey = "KPXC_BROWSER_caf\u00e9";
+      const string nfdKey = "KPXC_BROWSER_cafe\u0301";
+      const string plainKey = "k";
+      const string zwspKey = "k\u200b";
+
+      var target = new StringDictionaryEx(true);
+      CustomDataMergeUtil.SetAndClearTombstone(target, nfcKey, "nfc-val", BaseUtc);
+      CustomDataMergeUtil.SetAndClearTombstone(target, plainKey, "plain-val", BaseUtc);
+
+      var source = new StringDictionaryEx(true);
+      CustomDataMergeUtil.SetAndClearTombstone(source, nfdKey, "nfd-val", BaseUtc.AddSeconds(1));
+      CustomDataMergeUtil.SetAndClearTombstone(source, zwspKey, "zwsp-val", BaseUtc.AddSeconds(1));
+
+      Assert.True(CustomDataMergeUtil.WouldMergeChangeTarget(target, source));
+      Assert.True(CustomDataMergeUtil.MergeInto(target, source, PwMergeMethod.Synchronize));
+
+      Assert.Equal("nfc-val", target.Get(nfcKey));
+      Assert.Equal("nfd-val", target.Get(nfdKey));
+      Assert.Equal("plain-val", target.Get(plainKey));
+      Assert.Equal("zwsp-val", target.Get(zwspKey));
+      Assert.Equal(4, target.Count);
+      Assert.False(CustomDataMergeUtil.WouldMergeChangeTarget(target, source));
+
+      StringDictionaryEx cloned = target.CloneDeep();
+      Assert.Equal("nfc-val", cloned.Get(nfcKey));
+      Assert.Equal("nfd-val", cloned.Get(nfdKey));
+      Assert.Equal("plain-val", cloned.Get(plainKey));
+      Assert.Equal("zwsp-val", cloned.Get(zwspKey));
+      Assert.Equal(BaseUtc, cloned.GetLastModificationTime(nfcKey));
+      Assert.Equal(BaseUtc.AddSeconds(1), cloned.GetLastModificationTime(nfdKey));
+    }
+
+    [Fact]
+    public void Kdbx31SettingsChanged_IsDeterministicEpochAndAlignsWithKdbx4()
+    {
+      static PwDatabase CreateKdbx31Db(Action<MemoryProtectionConfig>? configure = null)
+      {
+        var key = new CompositeKey();
+        key.AddUserKey(new KcpPassword("test-pass"));
+        var db = new PwDatabase();
+        db.New(new IOConnectionInfo(), key, "kdbx31");
+        db.DataCipherUuid = StandardAesEngine.AesUuid;
+        var kdf = new AesKdf().GetDefaultParameters();
+        kdf.SetUInt64(AesKdf.ParamRounds, 1000);
+        db.KdfParameters = kdf;
+        db.Name = "Legacy";
+        db.NameChanged = BaseUtc;
+        db.Description = "Desc";
+        db.DescriptionChanged = BaseUtc;
+        db.DefaultUserName = "user";
+        db.DefaultUserNameChanged = BaseUtc;
+        db.RecycleBinChanged = BaseUtc;
+        db.EntryTemplatesGroupChanged = BaseUtc;
+        db.RootGroup.LastModificationTime = BaseUtc;
+        db.RootGroup.LocationChanged = BaseUtc;
+        configure?.Invoke(db.MemoryProtection);
+        return db;
+      }
+
+      static PwDatabase LoadBytesIntoNewDb(byte[] bytes, CompositeKey key, bool presetProtectTitle = false)
+      {
+        var db = new PwDatabase();
+        db.New(new IOConnectionInfo(), key, "reopened");
+        if (presetProtectTitle)
+          db.MemoryProtection.ProtectTitle = true;
+        new KdbxFile(db).Load(new MemoryStream(bytes), KdbxFormat.Default, new NullStatusLogger());
+        return db;
+      }
+
+      PwDatabase raw31 = CreateKdbx31Db();
+      byte[] bytes31 = SaveToBytes(raw31);
+      uint ver31 = BitConverter.ToUInt32(bytes31, 8);
+      Assert.Equal(KdbxFile.FileVersion32_3_1, ver31);
+
+      var expectedEpoch = new DateTime(1, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+      PwDatabase open1 = LoadBytesIntoNewDb(bytes31, raw31.MasterKey);
+      // Simulate opening at a later wall-clock time.
+      PwDatabase open2 = new PwDatabase();
+      open2.New(new IOConnectionInfo(), raw31.MasterKey, "reopened-later");
+      open2.SettingsChanged = BaseUtc.AddYears(2);
+      new KdbxFile(open2).Load(new MemoryStream(bytes31), KdbxFormat.Default, new NullStatusLogger());
+
+      Assert.Equal(expectedEpoch, open1.SettingsChanged);
+      Assert.Equal(expectedEpoch, open2.SettingsChanged);
+      Assert.True(DatabaseComparison.ContainsAllChanges(open1, open2));
+      Assert.True(DatabaseComparison.ContainsAllChanges(open2, open1));
+
+      // KDBX 3.1 vs KDBX 3.1 with differing MemoryProtection tie-breaks commutatively via kpwm-settings-digest-v1.
+      byte[] bytes31A = SaveToBytes(CreateKdbx31Db(mp => { mp.ProtectTitle = true; mp.ProtectNotes = false; }));
+      byte[] bytes31B = SaveToBytes(CreateKdbx31Db(mp => { mp.ProtectTitle = false; mp.ProtectNotes = true; }));
+      PwDatabase db31A = LoadBytesIntoNewDb(bytes31A, raw31.MasterKey);
+      PwDatabase db31B = LoadBytesIntoNewDb(bytes31B, raw31.MasterKey);
+
+      bool bWins = CustomDataMergeUtil.ShouldSourceWinSettingsTie(
+          db31A.Color, db31A.MemoryProtection, db31B.Color, db31B.MemoryProtection);
+      PwDatabase ab = db31A.CreateSaveSnapshot();
+      ab.MergeIn(db31B.CreateSaveSnapshot(), PwMergeMethod.Synchronize, null);
+      PwDatabase ba = db31B.CreateSaveSnapshot();
+      ba.MergeIn(db31A.CreateSaveSnapshot(), PwMergeMethod.Synchronize, null);
+
+      Assert.Equal(BuildSemanticSnapshot(ab), BuildSemanticSnapshot(ba));
+      Assert.Equal(bWins ? db31B.MemoryProtection.ProtectTitle : db31A.MemoryProtection.ProtectTitle, ab.MemoryProtection.ProtectTitle);
+      Assert.Equal(bWins ? db31B.MemoryProtection.ProtectNotes : db31A.MemoryProtection.ProtectNotes, ab.MemoryProtection.ProtectNotes);
+
+      // KDBX 4 real SettingsChanged beats KDBX 3.1 epoch default.
+      PwDatabase db4 = CreateDb("v4");
+      db4.SettingsChanged = BaseUtc;
+      db4.Color = Color.FromArgb(255, 0x22, 0x55, 0x88);
+      db4.MemoryProtection.ProtectUserName = true;
+      PwDatabase db31Target = LoadBytesIntoNewDb(bytes31, raw31.MasterKey);
+      Assert.False(DatabaseComparison.ContainsAllChanges(db31Target, db4));
+      db31Target.MergeIn(db4, PwMergeMethod.Synchronize, null);
+      Assert.Equal(BaseUtc, db31Target.SettingsChanged);
+      Assert.Equal(db4.Color.ToArgb(), db31Target.Color.ToArgb());
+      Assert.True(db31Target.MemoryProtection.ProtectUserName);
+
+      // PlainXml without <MemoryProtection> must not retain stale flags from the destination PwDatabase.
+      string xmlWithoutMemProt =
+          "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>"
+          + "<KeePassFile><Meta><SettingsChanged>2026-06-15T10:00:00Z</SettingsChanged></Meta>"
+          + "<Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID><Name>Root</Name></Group></Root></KeePassFile>";
+      var destWithPreset = new PwDatabase();
+      destWithPreset.New(new IOConnectionInfo(), raw31.MasterKey, "preset");
+      destWithPreset.MemoryProtection.ProtectTitle = true;
+      destWithPreset.MemoryProtection.ProtectNotes = true;
+      new KdbxFile(destWithPreset).Load(
+          new MemoryStream(Encoding.UTF8.GetBytes(xmlWithoutMemProt)),
+          KdbxFormat.PlainXml,
+          new NullStatusLogger());
+      Assert.False(destWithPreset.MemoryProtection.ProtectTitle);
+      Assert.False(destWithPreset.MemoryProtection.ProtectNotes);
+      Assert.True(destWithPreset.MemoryProtection.ProtectPassword);
+    }
+
+    [Fact]
+    public void OverwriteExisting_And_OverwriteIfNewer_MaintainLiveAndTombstoneConsistency()
+    {
+      long delSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(BaseUtc.AddSeconds(10));
+
+      var target = new StringDictionaryEx(true);
+      target.Set("target_only", "keep-target", BaseUtc);
+      target.Set("shared", "target-val", BaseUtc);
+      target.Set(CustomDataMergeUtil.DeletedCustomDataKey, $"{{\"reintroduced\":{delSec},\"shared\":{delSec}}}", null);
+
+      var source = new StringDictionaryEx(true);
+      source.Set("shared", "source-val", BaseUtc.AddSeconds(5));
+      source.Set("reintroduced", "source-live", BaseUtc.AddSeconds(5));
+      source.Set("source_only", "from-source", BaseUtc.AddSeconds(5));
+      source.Set(CustomDataMergeUtil.DeletedCustomDataKey, $"{{\"target_only\":{delSec},\"only_del\":{delSec}}}", null);
+
+      // OverwriteExisting preserves target-only live keys, overwrites colliding keys from source,
+      // and drops tombstones whose key is live in the merged map.
+      var owCopy = target.CloneDeep();
+      Assert.True(CustomDataMergeUtil.MergeInto(owCopy, source, PwMergeMethod.OverwriteExisting));
+      Assert.Equal("keep-target", owCopy.Get("target_only"));
+      Assert.Equal("source-val", owCopy.Get("shared"));
+      Assert.Equal("source-live", owCopy.Get("reintroduced"));
+      Assert.Equal("from-source", owCopy.Get("source_only"));
+      var owDel = CustomDataMergeUtil.ParseTombstones(owCopy.Get(CustomDataMergeUtil.DeletedCustomDataKey));
+      Assert.False(owDel.ContainsKey("target_only"));
+      Assert.False(owDel.ContainsKey("shared"));
+      Assert.False(owDel.ContainsKey("reintroduced"));
+      Assert.Equal(delSec, owDel["only_del"]);
+
+      // OverwriteIfNewer clears stale target tombstones when source supplies the live key.
+      var oinCopy = target.CloneDeep();
+      Assert.True(CustomDataMergeUtil.MergeInto(oinCopy, source, PwMergeMethod.OverwriteIfNewer));
+      Assert.Equal("keep-target", oinCopy.Get("target_only"));
+      Assert.Equal("source-val", oinCopy.Get("shared"));
+      Assert.Equal("source-live", oinCopy.Get("reintroduced"));
+      Assert.Equal("from-source", oinCopy.Get("source_only"));
+      Assert.Null(oinCopy.Get(CustomDataMergeUtil.DeletedCustomDataKey));
     }
   }
 }

@@ -91,6 +91,8 @@ namespace KeePassLib.Serialization
 
       m_format = fmt;
       m_slLogger = slLogger;
+      m_bReadSettingsChanged = false;
+      m_pwDatabase.MemoryProtection = new MemoryProtectionConfig();
 
       // Other applications might not perform a deduplication
       m_pbsBinaries = new ProtectedBinarySet(false);
@@ -236,6 +238,8 @@ namespace KeePassLib.Serialization
         {
 
           ReadXmlStreamed(sXml, sHashing);
+          if (!m_bReadSettingsChanged)
+            m_pwDatabase.SettingsChanged = new DateTime(1, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
           Kp2aLog.Log(String.Format("ReadXmlStreamed: {0}ms", stopWatch.ElapsedMilliseconds));
         }

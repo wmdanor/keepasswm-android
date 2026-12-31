@@ -58,6 +58,9 @@ namespace KeePassLib
 
     private static readonly byte[] ZeroUuidBytes = new byte[PwUuid.UuidSize];
 
+    private static readonly UTF8Encoding StrictUtf8 =
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     private readonly struct LiveEntryState
     {
       public readonly string Value;
@@ -130,7 +133,16 @@ namespace KeePassLib
 
         foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
         {
-          string key = prop.Name;
+          string key;
+          try
+          {
+            key = prop.Name;
+          }
+          catch (InvalidOperationException)
+          {
+            continue;
+          }
+
           if (IsVolatileKey(key))
             continue;
 
@@ -172,6 +184,14 @@ namespace KeePassLib
           continue;
         if (kvp.Value < MinUnixSeconds || kvp.Value > MaxUnixSeconds)
           continue;
+        try
+        {
+          _ = StrictUtf8.GetByteCount(kvp.Key);
+        }
+        catch (EncoderFallbackException)
+        {
+          continue;
+        }
         canonical[kvp.Key] = kvp.Value;
       }
 
@@ -439,11 +459,17 @@ namespace KeePassLib
 
       if (mm == PwMergeMethod.OverwriteExisting)
       {
+        foreach (KeyValuePair<string, LiveEntryState> kvp in targetLive)
+          mergedLive[kvp.Key] = kvp.Value;
+
         foreach (KeyValuePair<string, LiveEntryState> kvp in sourceLive)
           mergedLive[kvp.Key] = kvp.Value;
 
         foreach (KeyValuePair<string, long> kvp in delSource)
-          mergedDel[kvp.Key] = kvp.Value;
+        {
+          if (!mergedLive.ContainsKey(kvp.Key))
+            mergedDel[kvp.Key] = kvp.Value;
+        }
       }
       else
       {
@@ -477,9 +503,9 @@ namespace KeePassLib
           else
             winner = SelectWinningEntry(tState, sState);
 
-          if (applyDeletions && mergedDel.TryGetValue(key, out long delSec))
+          if (mergedDel.TryGetValue(key, out long delSec))
           {
-            if (!winner.HasValidTime || winner.UtcSeconds < delSec)
+            if (applyDeletions && (!winner.HasValidTime || winner.UtcSeconds < delSec))
               continue;
 
             mergedDel.Remove(key);

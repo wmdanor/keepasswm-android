@@ -1,4 +1,4 @@
-﻿/*
+/*
   KeePass Password Safe - The Open-Source Password Manager
   Copyright (C) 2003-2021 Dominik Reichl <dominik.reichl@t-online.de>
 
@@ -35,7 +35,7 @@ namespace KeePassLib.Collections
       IEnumerable<KeyValuePair<string, string>>, IEquatable<StringDictionaryEx>
   {
     private SortedDictionary<string, string> m_d =
-        new SortedDictionary<string, string>();
+        new SortedDictionary<string, string>(StringComparer.Ordinal);
 
     // Non-null if and only if last mod. times should be remembered
     private Dictionary<string, DateTime> m_dLastMod = null;
@@ -51,7 +51,7 @@ namespace KeePassLib.Collections
 
     internal StringDictionaryEx(bool bRememberLastMod)
     {
-      if (bRememberLastMod) m_dLastMod = new Dictionary<string, DateTime>();
+      if (bRememberLastMod) m_dLastMod = new Dictionary<string, DateTime>(StringComparer.Ordinal);
     }
 
     IEnumerator IEnumerable.GetEnumerator()
@@ -72,7 +72,7 @@ namespace KeePassLib.Collections
         sdNew.m_d[kvp.Key] = kvp.Value;
 
       if (m_dLastMod != null)
-        sdNew.m_dLastMod = new Dictionary<string, DateTime>(m_dLastMod);
+        sdNew.m_dLastMod = new Dictionary<string, DateTime>(m_dLastMod, StringComparer.Ordinal);
 
       Debug.Assert(Equals(sdNew));
       return sdNew;
