@@ -19,10 +19,23 @@ namespace keepass2android
     public static bool ContainsAllChanges(PwDatabase other, PwDatabase own)
     {
       if (IsNewer(own.NameChanged, other.NameChanged)
+          || (InSeconds(own.NameChanged) == InSeconds(other.NameChanged)
+              && CustomDataMergeUtil.ShouldSourceWinStringTie(other.Name, own.Name))
           || IsNewer(own.DescriptionChanged, other.DescriptionChanged)
+          || (InSeconds(own.DescriptionChanged) == InSeconds(other.DescriptionChanged)
+              && CustomDataMergeUtil.ShouldSourceWinStringTie(other.Description, own.Description))
           || IsNewer(own.DefaultUserNameChanged, other.DefaultUserNameChanged)
+          || (InSeconds(own.DefaultUserNameChanged) == InSeconds(other.DefaultUserNameChanged)
+              && CustomDataMergeUtil.ShouldSourceWinStringTie(other.DefaultUserName, own.DefaultUserName))
+          || IsNewer(own.SettingsChanged, other.SettingsChanged)
+          || (InSeconds(own.SettingsChanged) == InSeconds(other.SettingsChanged)
+              && CustomDataMergeUtil.ShouldSourceWinSettingsTie(
+                  other.Color, other.MemoryProtection, own.Color, own.MemoryProtection))
           || IsNewer(own.RecycleBinChanged, other.RecycleBinChanged)
           || IsNewer(own.EntryTemplatesGroupChanged, other.EntryTemplatesGroupChanged))
+        return false;
+
+      if (CustomDataMergeUtil.WouldMergeChangeTarget(other.CustomData, own.CustomData))
         return false;
 
       if (PwEntryMergeUtil.ResolveEffectiveHistoryLimit(other.HistoryMaxItems, own.HistoryMaxItems)
@@ -66,6 +79,32 @@ namespace keepass2android
           return false;
       }
 
+      var customIcons = other.CustomIcons.ToLookup(icon => icon.Uuid);
+      foreach (PwCustomIcon ownIcon in own.CustomIcons)
+      {
+        // Matches PwDatabase.MergeInCustomIcons: an icon survives deletion only when LastModificationTime > DeletionTime.
+        bool IconSurvivesOtherDeletion(PwCustomIcon icon) =>
+          !deletions.TryGetValue(icon.Uuid, out DateTime delTime)
+          || (icon.LastModificationTime.HasValue
+              && PwEntryMergeUtil.CompareUtcSeconds(icon.LastModificationTime.Value, delTime, false) > 0);
+
+        PwCustomIcon otherIcon = customIcons[ownIcon.Uuid].FirstOrDefault();
+        if (otherIcon == null)
+        {
+          if (IconSurvivesOtherDeletion(ownIcon))
+            return false;
+          continue;
+        }
+
+        if (!ownIcon.LastModificationTime.HasValue)
+          continue;
+
+        bool ownIconNewer = !otherIcon.LastModificationTime.HasValue
+            || PwEntryMergeUtil.CompareUtcSeconds(ownIcon.LastModificationTime.Value, otherIcon.LastModificationTime.Value, false) > 0;
+        if (ownIconNewer && IconSurvivesOtherDeletion(ownIcon))
+          return false;
+      }
+
       var ownDeletions = new Dictionary<PwUuid, DateTime>();
       foreach (PwDeletedObject deleted in own.DeletedObjects)
       {
@@ -75,7 +114,6 @@ namespace keepass2android
 
       if (ownDeletions.Count > 0)
       {
-        var customIcons = other.CustomIcons.ToLookup(icon => icon.Uuid);
         foreach (KeyValuePair<PwUuid, DateTime> kvp in ownDeletions)
         {
           PwUuid uuid = kvp.Key;

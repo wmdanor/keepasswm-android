@@ -448,6 +448,16 @@ namespace KeePassLib
       }
     }
 
+    public bool RemoveCustomDataWithTombstone(string key)
+    {
+      return CustomDataMergeUtil.RecordDeletion(m_dCustomData, key);
+    }
+
+    public void SetCustomDataWithTombstoneClear(string key, string value)
+    {
+      CustomDataMergeUtil.SetAndClearTombstone(m_dCustomData, key, value);
+    }
+
     /// <summary>
     /// Custom data container that can be used by plugins to store
     /// own data in KeePass databases.
@@ -571,7 +581,7 @@ namespace KeePassLib
       m_nHistoryMaxItems = DefaultHistoryMaxItems;
       m_lHistoryMaxSize = DefaultHistoryMaxSize;
 
-      m_dCustomData = new StringDictionaryEx();
+      m_dCustomData = new StringDictionaryEx(true);
       m_dPublicCustomData = new VariantDictionary();
 
       m_pbHashOfFileOnDisk = null;
@@ -1778,34 +1788,63 @@ namespace KeePassLib
         return;
 
       bool bForce = (mm == PwMergeMethod.OverwriteExisting);
-      bool bSourceNewer = (pdSource.m_dtSettingsChanged > m_dtSettingsChanged);
+      bool bSync = (mm == PwMergeMethod.Synchronize);
 
-      if (bForce || bSourceNewer)
+      int settingsCmp = bSync
+          ? PwEntryMergeUtil.CompareUtcSeconds(pdSource.m_dtSettingsChanged, m_dtSettingsChanged, false)
+          : pdSource.m_dtSettingsChanged.CompareTo(m_dtSettingsChanged);
+      bool bSourceNewer = (settingsCmp > 0);
+      bool bSettingsTieWins = bSync && (settingsCmp == 0)
+          && CustomDataMergeUtil.ShouldSourceWinSettingsTie(
+              m_clr, m_memProtConfig, pdSource.m_clr, pdSource.m_memProtConfig);
+
+      if (bForce || bSourceNewer || bSettingsTieWins)
       {
-        m_dtSettingsChanged = pdSource.m_dtSettingsChanged;
+        m_dtSettingsChanged = bSync
+            ? PwEntryMergeUtil.TruncateToUtcSeconds(pdSource.m_dtSettingsChanged)
+            : pdSource.m_dtSettingsChanged;
 
         m_clr = pdSource.m_clr;
+        if (m_memProtConfig == null)
+          m_memProtConfig = new MemoryProtectionConfig();
+        CustomDataMergeUtil.CopyMemoryProtection(m_memProtConfig, pdSource.m_memProtConfig);
       }
 
-      if (bForce || (pdSource.m_dtNameChanged > m_dtNameChanged))
+      int nameCmp = bSync
+          ? PwEntryMergeUtil.CompareUtcSeconds(pdSource.m_dtNameChanged, m_dtNameChanged, false)
+          : pdSource.m_dtNameChanged.CompareTo(m_dtNameChanged);
+      if (bForce || (nameCmp > 0) || (bSync && (nameCmp == 0)
+          && CustomDataMergeUtil.ShouldSourceWinStringTie(m_strName, pdSource.m_strName)))
       {
         m_strName = pdSource.m_strName;
-        m_dtNameChanged = pdSource.m_dtNameChanged;
+        m_dtNameChanged = bSync
+            ? PwEntryMergeUtil.TruncateToUtcSeconds(pdSource.m_dtNameChanged)
+            : pdSource.m_dtNameChanged;
       }
 
-      if (bForce || (pdSource.m_dtDescChanged > m_dtDescChanged))
+      int descCmp = bSync
+          ? PwEntryMergeUtil.CompareUtcSeconds(pdSource.m_dtDescChanged, m_dtDescChanged, false)
+          : pdSource.m_dtDescChanged.CompareTo(m_dtDescChanged);
+      if (bForce || (descCmp > 0) || (bSync && (descCmp == 0)
+          && CustomDataMergeUtil.ShouldSourceWinStringTie(m_strDesc, pdSource.m_strDesc)))
       {
         m_strDesc = pdSource.m_strDesc;
-        m_dtDescChanged = pdSource.m_dtDescChanged;
+        m_dtDescChanged = bSync
+            ? PwEntryMergeUtil.TruncateToUtcSeconds(pdSource.m_dtDescChanged)
+            : pdSource.m_dtDescChanged;
       }
 
-      if (bForce || (pdSource.m_dtDefaultUserChanged > m_dtDefaultUserChanged))
+      int defaultUserCmp = bSync
+          ? PwEntryMergeUtil.CompareUtcSeconds(pdSource.m_dtDefaultUserChanged, m_dtDefaultUserChanged, false)
+          : pdSource.m_dtDefaultUserChanged.CompareTo(m_dtDefaultUserChanged);
+      if (bForce || (defaultUserCmp > 0) || (bSync && (defaultUserCmp == 0)
+          && CustomDataMergeUtil.ShouldSourceWinStringTie(m_strDefaultUserName, pdSource.m_strDefaultUserName)))
       {
         m_strDefaultUserName = pdSource.m_strDefaultUserName;
-        m_dtDefaultUserChanged = pdSource.m_dtDefaultUserChanged;
+        m_dtDefaultUserChanged = bSync
+            ? PwEntryMergeUtil.TruncateToUtcSeconds(pdSource.m_dtDefaultUserChanged)
+            : pdSource.m_dtDefaultUserChanged;
       }
-
-      bool bSync = (mm == PwMergeMethod.Synchronize);
 
       PwUuid pwPrefBin = m_pwRecycleBin, pwAltBin = pdSource.m_pwRecycleBin;
       bool bBinNewer = bSync
@@ -1844,11 +1883,7 @@ namespace KeePassLib
         m_pwEntryTemplatesGroup = pwAltTmp;
       else m_pwEntryTemplatesGroup = PwUuid.Zero; // Debug.Assert(false);
 
-      foreach (KeyValuePair<string, string> kvp in pdSource.m_dCustomData)
-      {
-        if (bSourceNewer || !m_dCustomData.Exists(kvp.Key))
-          m_dCustomData.Set(kvp.Key, kvp.Value, null);
-      }
+      CustomDataMergeUtil.MergeInto(m_dCustomData, pdSource.m_dCustomData, mm);
 
       // 'Clone' duplicates deep values (e.g. byte arrays)
       VariantDictionary vdS = (VariantDictionary)pdSource.m_dPublicCustomData.Clone();
