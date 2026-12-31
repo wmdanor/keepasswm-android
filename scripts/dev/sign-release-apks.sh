@@ -79,7 +79,7 @@ check_apk() {
     # Parse compiled binary AndroidManifest.xml directly (fail-closed) to enforce
     # android:allowBackup="false", non-debuggable, non-testOnly, no Android 12+ backup
     # overrides, single AndroidManifest.xml ZIP entry, and NoNet permission bans.
-    if ! manifest_err="$(python3 "$SCRIPT_DIR/verify-apk-manifest.py" "${manifest_args[@]}" "$apk" 2>&1)"; then
+    if ! manifest_err="$(python3 "$SCRIPT_DIR/verify-apk-manifest.py" ${manifest_args[@]+"${manifest_args[@]}"} -- "$apk" 2>&1)"; then
         die "$apk $manifest_err"
     fi
     # Defense-in-depth: also verify aapt2 dump permissions for the Offline (NoNet) APK.

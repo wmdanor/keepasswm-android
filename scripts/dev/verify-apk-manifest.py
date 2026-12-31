@@ -16,10 +16,15 @@ import sys
 import tempfile
 import warnings
 import zipfile
+import zlib
 from typing import Iterable, Sequence
 
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_DECODED_STRING_BYTES = MAX_MANIFEST_BYTES * 2
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
+PERMISSION_ELEMENT_NAMES = frozenset(
+    ("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")
+)
 
 # AOSP ResourceTypes.h chunk types
 RES_STRING_POOL_TYPE = 0x0001
@@ -79,9 +84,16 @@ def _parse_string_pool(data: bytes, offset: int, header_size: int, chunk_size: i
     is_utf8 = bool(flags & UTF8_FLAG)
     strings_base = offset + strings_start
     strings: list[str] = []
+    decoded_by_off: dict[int, str] = {}
+    total_decoded_bytes = 0
 
     for i in range(string_count):
         (rel_off,) = struct.unpack_from("<I", data, offset + header_size + i * 4)
+        cached = decoded_by_off.get(rel_off)
+        if cached is not None:
+            strings.append(cached)
+            continue
+
         pos = strings_base + rel_off
         if pos >= strings_end:
             raise ManifestError("string pool entry offset out of bounds.")
@@ -112,11 +124,13 @@ def _parse_string_pool(data: bytes, offset: int, header_size: int, chunk_size: i
                 raise ManifestError("UTF-8 string pool entry exceeds chunk bounds.")
             if data[pos + byte_len] != 0:
                 raise ManifestError("UTF-8 string pool entry missing NUL terminator.")
+            total_decoded_bytes += byte_len
+            if total_decoded_bytes > MAX_DECODED_STRING_BYTES:
+                raise ManifestError("string pool decoded size exceeds safety budget.")
             try:
                 text = data[pos : pos + byte_len].decode("utf-8", errors="surrogatepass")
             except UnicodeDecodeError as exc:
                 raise ManifestError("invalid UTF-8 bytes in string pool.") from exc
-            strings.append(text)
         else:
             if pos + 2 > strings_end:
                 raise ManifestError("truncated UTF-16 string pool length.")
@@ -133,8 +147,15 @@ def _parse_string_pool(data: bytes, offset: int, header_size: int, chunk_size: i
                 raise ManifestError("UTF-16 string pool entry exceeds chunk bounds.")
             if data[pos + byte_len : pos + byte_len + 2] != b"\x00\x00":
                 raise ManifestError("UTF-16 string pool entry missing NUL terminator.")
+            total_decoded_bytes += byte_len
+            if total_decoded_bytes > MAX_DECODED_STRING_BYTES:
+                raise ManifestError("string pool decoded size exceeds safety budget.")
             text = data[pos : pos + byte_len].decode("utf-16-le", errors="surrogatepass")
-            strings.append(text)
+
+        if "\x00" in text:
+            raise ManifestError("string pool entry contains embedded NUL.")
+        decoded_by_off[rel_off] = text
+        strings.append(text)
 
     return strings
 
@@ -273,8 +294,13 @@ def verify_manifest_bytes(
                 else:
                     raise ManifestError("must have <manifest> as the sole root element.")
 
-            if len(stack) == 2 and stack[0] == ("", "manifest") and elem_name == "application" and elem_ns != "":
-                raise ManifestError("unexpected namespaced <application> element under <manifest>.")
+            if len(stack) == 2 and stack[0] == ("", "manifest") and elem_ns != "":
+                if elem_name == "application":
+                    raise ManifestError("unexpected namespaced <application> element under <manifest>.")
+                if elem_name in PERMISSION_ELEMENT_NAMES:
+                    raise ManifestError(
+                        f"unexpected namespaced <{elem_name}> element under <manifest>."
+                    )
 
             is_top_application = (
                 len(stack) == 2
@@ -289,7 +315,7 @@ def verify_manifest_bytes(
                 len(stack) == 2
                 and stack[0] == ("", "manifest")
                 and elem_ns == ""
-                and elem_name in ("uses-permission", "uses-permission-sdk-23")
+                and elem_name in PERMISSION_ELEMENT_NAMES
             )
 
             if attr_count > 0:
@@ -442,7 +468,7 @@ def verify_apk(apk_path: str, forbidden_permissions: Iterable[str] = ()) -> None
                 data = fp.read(MAX_MANIFEST_BYTES + 1)
     except ManifestError:
         raise
-    except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
         raise ManifestError(f"failed to read APK archive: {exc}") from exc
 
     if len(data) > MAX_MANIFEST_BYTES:
@@ -952,6 +978,88 @@ def run_self_test() -> int:
                     "",
                     "uses-permission",
                     [(ANDROID_NS, "name", RES_ID_NAME, TYPE_STRING, "android.permission.VIBRATE", "android.permission.INTERNET")],
+                ),
+                ("end", "", "uses-permission"),
+            ],
+        ),
+        forbidden=("android.permission.INTERNET",),
+    )
+
+    assert_fail(
+        "NoNet forbidden permission via uses-permission-sdk-m rejected",
+        wrap_manifest(
+            [allow_false],
+            extra_children=[
+                (
+                    "start",
+                    "",
+                    "uses-permission-sdk-m",
+                    [(ANDROID_NS, "name", RES_ID_NAME, TYPE_STRING, "android.permission.INTERNET", "android.permission.INTERNET")],
+                ),
+                ("end", "", "uses-permission-sdk-m"),
+            ],
+        ),
+        forbidden=("android.permission.INTERNET",),
+    )
+
+    assert_fail(
+        "namespaced <foo:uses-permission> under <manifest> rejected",
+        _build_axml(
+            [
+                ("ns_start", "android", ANDROID_NS),
+                ("ns_start", "foo", "http://example.com/foo"),
+                ("start", "", "manifest", []),
+                (
+                    "start",
+                    "http://example.com/foo",
+                    "uses-permission",
+                    [(ANDROID_NS, "name", RES_ID_NAME, TYPE_STRING, "android.permission.INTERNET", "android.permission.INTERNET")],
+                ),
+                ("end", "http://example.com/foo", "uses-permission"),
+                ("start", "", "application", [allow_false]),
+                ("end", "", "application"),
+                ("end", "", "manifest"),
+                ("ns_end", "foo", "http://example.com/foo"),
+                ("ns_end", "android", ANDROID_NS),
+            ]
+        ),
+        forbidden=("android.permission.INTERNET",),
+    )
+
+    assert_fail(
+        "namespaced <foo:uses-permission-sdk-m> under <manifest> rejected",
+        _build_axml(
+            [
+                ("ns_start", "android", ANDROID_NS),
+                ("ns_start", "foo", "http://example.com/foo"),
+                ("start", "", "manifest", []),
+                (
+                    "start",
+                    "http://example.com/foo",
+                    "uses-permission-sdk-m",
+                    [(ANDROID_NS, "name", RES_ID_NAME, TYPE_STRING, "android.permission.ACCESS_NETWORK_STATE", None)],
+                ),
+                ("end", "http://example.com/foo", "uses-permission-sdk-m"),
+                ("start", "", "application", [allow_false]),
+                ("end", "", "application"),
+                ("end", "", "manifest"),
+                ("ns_end", "foo", "http://example.com/foo"),
+                ("ns_end", "android", ANDROID_NS),
+            ]
+        ),
+        forbidden=("android.permission.ACCESS_NETWORK_STATE",),
+    )
+
+    assert_fail(
+        "embedded NUL byte in AXML string pool entry rejected",
+        wrap_manifest(
+            [allow_false],
+            extra_children=[
+                (
+                    "start",
+                    "",
+                    "uses-permission",
+                    [(ANDROID_NS, "name", RES_ID_NAME, TYPE_STRING, "android.permission.INTERNET\x00", "android.permission.INTERNET\x00")],
                 ),
                 ("end", "", "uses-permission"),
             ],
