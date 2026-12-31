@@ -61,6 +61,6 @@
         android:contentDescription="@string/more_options"
         android:padding="6dp"
         android:scaleType="centerInside"
-        android:src="@drawable/baseline_more_vert_24"
+        android:src="@drawable/ic_modern_more_vert_24"
         app:tint="@color/modern_text_secondary" />
 </LinearLayout>

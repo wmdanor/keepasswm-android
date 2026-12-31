@@ -32,7 +32,7 @@
             android:layout_height="24dp"
             android:layout_gravity="center"
             android:importantForAccessibility="no"
-            android:src="@drawable/baseline_check_24"
+            android:src="@drawable/ic_modern_check_24"
             android:visibility="gone"
             app:tint="@color/modern_accent_primary" />
     </FrameLayout>
@@ -126,6 +126,6 @@
         android:contentDescription="@string/more_options"
         android:padding="6dp"
         android:scaleType="centerInside"
-        android:src="@drawable/baseline_more_vert_24"
+        android:src="@drawable/ic_modern_more_vert_24"
         app:tint="@color/modern_text_secondary" />
 </LinearLayout>

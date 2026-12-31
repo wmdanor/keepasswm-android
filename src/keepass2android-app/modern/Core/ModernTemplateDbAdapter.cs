@@ -108,12 +108,8 @@ namespace keepass2android.modern.Core
     /// managed strings. Protected keys remain present with an empty Value, IsProtected = true,
     /// and HasValue = !IsEmpty so callers can inspect field presence (e.g. template/card/SSH
     /// detection) without materializing vault secrets into managed heap memory.
-    /// When <paramref name="detectProtectedMultiline"/> is true (single-entry Save-as-Template),
-    /// protected fields are scanned for '\n' via a transient UTF-8 buffer that is zeroed immediately.
     /// </summary>
-    public static Dictionary<string, ModernStringValue> ToUnprotectedAttributeDictionary(
-        PwEntry entry,
-        bool detectProtectedMultiline = false)
+    public static Dictionary<string, ModernStringValue> ToUnprotectedAttributeDictionary(PwEntry entry)
     {
       var dict = new Dictionary<string, ModernStringValue>(StringComparer.Ordinal);
       foreach (var key in entry.Strings.GetKeys())
@@ -125,35 +121,15 @@ namespace keepass2android.modern.Core
         bool isProtected = ps?.IsProtected ?? false;
         bool hasValue = ps != null && !ps.IsEmpty;
         string value = isProtected ? string.Empty : (ps?.ReadString() ?? string.Empty);
-        bool isMultiline = isProtected
-            ? (detectProtectedMultiline && hasValue && HasNewlineUtf8(ps))
-            : value.Contains('\n');
 
         dict[key] = new ModernStringValue
         {
           Value = value,
           IsProtected = isProtected,
-          HasValue = hasValue,
-          IsMultiline = isMultiline
+          HasValue = hasValue
         };
       }
       return dict;
-    }
-
-    private static bool HasNewlineUtf8(ProtectedString? ps)
-    {
-      if (ps == null || ps.IsEmpty)
-        return false;
-
-      byte[] utf8 = ps.ReadUtf8();
-      try
-      {
-        return Array.IndexOf(utf8, (byte)'\n') >= 0;
-      }
-      finally
-      {
-        Array.Clear(utf8, 0, utf8.Length);
-      }
     }
 
     /// <summary>
@@ -439,28 +415,6 @@ namespace keepass2android.modern.Core
       };
 
       return CreateTemplateEntryInMemory(db, app, edit, out error);
-    }
-
-    public static ModernTemplateDefinitionEdit? BuildTemplateEditFromEntry(Database db, PwEntry? entry)
-    {
-      if (db == null || entry == null || IsRecycled(db, entry))
-        return null;
-
-      if (IsTemplateEntry(db, entry))
-        return GetTemplateEdit(db, entry.Uuid.ToHexString());
-
-      var attrs = ToUnprotectedAttributeDictionary(entry, detectProtectedMultiline: true);
-      var templateDef = FindTemplateEntry(db, entry);
-      var schema = templateDef != null ? ModernTemplateSchema.ParseTemplateSchema(ToUnprotectedAttributeDictionary(templateDef)) : null;
-      string? customOrder = entry.CustomData.Get(ModernTemplateSchema.CustomFieldOrderKey);
-
-      return ModernTemplateSchema.BuildTemplateEditFromEntry(
-          ReadUnprotectedSafe(entry, PwDefs.TitleField),
-          (int)entry.IconId,
-          (entry.CustomIconUuid != null && !entry.CustomIconUuid.Equals(PwUuid.Zero)) ? entry.CustomIconUuid.UuidBytes : null,
-          attrs,
-          schema,
-          customOrder);
     }
 
     public static void SetCustomFieldOrder(PwEntry entry, IReadOnlyList<string> orderedCustomKeys)

@@ -132,38 +132,6 @@ namespace Kp2aModern.Tests
     }
 
     [Fact]
-    public void BuildTemplateEditFromEntry_StripsLiveSecretsAndNotes()
-    {
-      var attrs = new Dictionary<string, ModernStringValue>
-      {
-        ["Title"] = new() { Value = "Corporate Visa" },
-        ["UserName"] = new() { Value = "alice" },
-        ["Password"] = new() { Value = "SuperSecret123!", IsProtected = true },
-        ["Notes"] = new() { Value = "Private account notes" },
-        ["Card Number"] = new() { Value = "4111-2222-3333-4444", IsProtected = false },
-        ["PIN"] = new() { Value = "9999", IsProtected = true },
-        ["otp"] = new() { Value = "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP", IsProtected = true }
-      };
-
-      var edit = ModernTemplateSchema.BuildTemplateEditFromEntry(
-          "Corporate Visa",
-          66,
-          null,
-          attrs,
-          existingTemplateSchema: null,
-          customFieldOrderJson: "[\"PIN\",\"Card Number\"]");
-
-      Assert.Equal("Corporate Visa", edit.Name);
-      Assert.Equal(string.Empty, edit.Notes);
-      Assert.All(edit.Fields, f => Assert.Equal(string.Empty, f.DefaultValue));
-      Assert.DoesNotContain(edit.Fields, f => f.Key == "otp");
-      // Custom fields follow KeePassXC.CustomFieldOrder ("PIN" before "Card Number")
-      int pinIdx = edit.Fields.FindIndex(f => f.Key == "PIN");
-      int numIdx = edit.Fields.FindIndex(f => f.Key == "Card Number");
-      Assert.True(pinIdx >= 0 && numIdx > pinIdx);
-    }
-
-    [Fact]
     public void ResolveEntryFields_OrdersTemplateFieldsThenStandardThenCustomOrder()
     {
       var schema = ModernTemplateSchema.BuiltInTemplates()

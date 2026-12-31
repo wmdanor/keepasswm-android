@@ -1,10 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Lucide icon: layers (ISC License, https://lucide.dev) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:fillColor="#FF000000"
-        android:pathData="M4,6h16v2H4V6zm0,5h16v2H4v-2zm0,5h16v2H4v-2z" />
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12.83,2.18 a2,2 0 0,0 -1.66,0 L2.6,6.08 a1,1 0 0,0 0,1.83 l8.58,3.91 a2,2 0 0,0 1.66,0 l8.58,-3.9 a1,1 0 0,0 0,-1.83 Z" />
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M2,12 a1,1 0 0,0 0.58,0.91 l8.6,3.91 a2,2 0 0,0 1.65,0 l8.58,-3.9 A1,1 0 0,0 22,12" />
+    <path
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M2,17 a1,1 0 0,0 0.58,0.91 l8.6,3.91 a2,2 0 0,0 1.65,0 l8.58,-3.9 A1,1 0 0,0 22,17" />
 </vector>
