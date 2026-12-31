@@ -96,12 +96,35 @@ namespace keepass2android
           continue;
         }
 
-        if (!ownIcon.LastModificationTime.HasValue)
-          continue;
+        bool ownWins;
+        if (ownIcon.LastModificationTime.HasValue && otherIcon.LastModificationTime.HasValue)
+        {
+          int cmp = PwEntryMergeUtil.CompareUtcSeconds(ownIcon.LastModificationTime.Value, otherIcon.LastModificationTime.Value, false);
+          if (cmp > 0)
+            ownWins = true;
+          else if (cmp == 0)
+            ownWins = (!string.Equals(otherIcon.Name, ownIcon.Name, StringComparison.Ordinal)
+                || !MemUtil.ArraysEqual(otherIcon.ImageDataPng, ownIcon.ImageDataPng))
+                && CustomDataMergeUtil.ShouldSourceWinIconTie(otherIcon, ownIcon);
+          else
+            ownWins = false;
+        }
+        else if (ownIcon.LastModificationTime.HasValue)
+        {
+          ownWins = true;
+        }
+        else if (otherIcon.LastModificationTime.HasValue)
+        {
+          ownWins = false;
+        }
+        else
+        {
+          ownWins = (!string.Equals(otherIcon.Name, ownIcon.Name, StringComparison.Ordinal)
+              || !MemUtil.ArraysEqual(otherIcon.ImageDataPng, ownIcon.ImageDataPng))
+              && CustomDataMergeUtil.ShouldSourceWinIconTie(otherIcon, ownIcon);
+        }
 
-        bool ownIconNewer = !otherIcon.LastModificationTime.HasValue
-            || PwEntryMergeUtil.CompareUtcSeconds(ownIcon.LastModificationTime.Value, otherIcon.LastModificationTime.Value, false) > 0;
-        if (ownIconNewer && IconSurvivesOtherDeletion(ownIcon))
+        if (ownWins && IconSurvivesOtherDeletion(ownIcon))
           return false;
       }
 

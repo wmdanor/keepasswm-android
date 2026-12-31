@@ -130,7 +130,16 @@ namespace KeePassLibTests
       sb.Append("Name=").Append(db.Name).Append('@').Append(PwEntryMergeUtil.ToUnixEpochSecondsUtc(db.NameChanged)).Append('\n');
       sb.Append("Desc=").Append(db.Description).Append('@').Append(PwEntryMergeUtil.ToUnixEpochSecondsUtc(db.DescriptionChanged)).Append('\n');
       sb.Append("DefUser=").Append(db.DefaultUserName).Append('@').Append(PwEntryMergeUtil.ToUnixEpochSecondsUtc(db.DefaultUserNameChanged)).Append('\n');
-      sb.Append("Settings=").Append(CustomDataMergeUtil.FormatSettingsCanonical(db.Color, db.MemoryProtection))
+      string colorStr = (db.Color.IsEmpty || db.Color.A != 255)
+          ? string.Empty
+          : $"#{db.Color.R:x2}{db.Color.G:x2}{db.Color.B:x2}";
+      var mp = db.MemoryProtection;
+      sb.Append("Settings=").Append(colorStr)
+          .Append(':').Append(mp.ProtectTitle ? '1' : '0')
+          .Append(mp.ProtectUserName ? '1' : '0')
+          .Append(mp.ProtectPassword ? '1' : '0')
+          .Append(mp.ProtectUrl ? '1' : '0')
+          .Append(mp.ProtectNotes ? '1' : '0')
           .Append('@').Append(PwEntryMergeUtil.ToUnixEpochSecondsUtc(db.SettingsChanged)).Append('\n');
 
       var customKeys = db.CustomData
@@ -183,6 +192,7 @@ namespace KeePassLibTests
             ? PwEntryMergeUtil.ToUnixEpochSecondsUtc(icon.LastModificationTime.Value).ToString()
             : "none";
         sb.Append("  ").Append(Convert.ToHexString(icon.Uuid.UuidBytes))
+            .Append(':').Append(icon.Name)
             .Append(':').Append(Convert.ToHexString(SHA256.HashData(icon.ImageDataPng)))
             .Append('@').Append(ts).Append('\n');
       }
@@ -611,6 +621,29 @@ namespace KeePassLibTests
       PwDatabase roundTripped = Copy(older);
       Assert.Equal(newer.Color.ToArgb(), roundTripped.Color.ToArgb());
       Assert.Equal(tieTime.AddSeconds(5), roundTripped.SettingsChanged);
+      Assert.Equal(newer.MemoryProtection.ProtectTitle, roundTripped.MemoryProtection.ProtectTitle);
+      Assert.Equal(newer.MemoryProtection.ProtectUserName, roundTripped.MemoryProtection.ProtectUserName);
+      Assert.Equal(newer.MemoryProtection.ProtectPassword, roundTripped.MemoryProtection.ProtectPassword);
+      Assert.Equal(newer.MemoryProtection.ProtectUrl, roundTripped.MemoryProtection.ProtectUrl);
+      Assert.Equal(newer.MemoryProtection.ProtectNotes, roundTripped.MemoryProtection.ProtectNotes);
+    }
+
+    [Fact]
+    public void KdbxRoundTrip_PreservesAllFiveMemoryProtectionFlags()
+    {
+      PwDatabase db = CreateDb();
+      db.MemoryProtection.ProtectTitle = true;
+      db.MemoryProtection.ProtectUserName = false;
+      db.MemoryProtection.ProtectPassword = true;
+      db.MemoryProtection.ProtectUrl = false;
+      db.MemoryProtection.ProtectNotes = true;
+
+      PwDatabase reopened = OpenRoundTrip(db);
+      Assert.True(reopened.MemoryProtection.ProtectTitle);
+      Assert.False(reopened.MemoryProtection.ProtectUserName);
+      Assert.True(reopened.MemoryProtection.ProtectPassword);
+      Assert.False(reopened.MemoryProtection.ProtectUrl);
+      Assert.True(reopened.MemoryProtection.ProtectNotes);
     }
 
     // 10. DatabaseComparison.ContainsAllChanges equivalence with MergeIn
@@ -672,6 +705,30 @@ namespace KeePassLibTests
       AssertContainedMatchesNoOp(iconNoTime, baseDb, false);
       AssertContainedMatchesNoOp(baseDb, iconNoTime, true);
 
+      // CustomIcon same-second tie-break (differing name/bytes converge via kpwm-icon-digest-v1)
+      PwDatabase iconTieA = Copy(baseDb);
+      PwDatabase iconTieB = Copy(baseDb);
+      iconTieA.CustomIcons[0] = new PwCustomIcon(iconId, new byte[] { 1, 2, 3 }) { Name = "icon-a", LastModificationTime = BaseUtc };
+      iconTieB.CustomIcons[0] = new PwCustomIcon(iconId, new byte[] { 4, 5, 6 }) { Name = "icon-b", LastModificationTime = BaseUtc };
+      bool bIconWins = CustomDataMergeUtil.ShouldSourceWinIconTie(iconTieA.CustomIcons[0], iconTieB.CustomIcons[0]);
+      AssertContainedMatchesNoOp(iconTieA, iconTieB, !bIconWins);
+      AssertContainedMatchesNoOp(iconTieB, iconTieA, bIconWins);
+
+      PwDatabase iconTieAB = Copy(iconTieA);
+      iconTieAB.MergeIn(Copy(iconTieB), PwMergeMethod.Synchronize, null);
+      PwDatabase iconTieBA = Copy(iconTieB);
+      iconTieBA.MergeIn(Copy(iconTieA), PwMergeMethod.Synchronize, null);
+      Assert.Equal(BuildSemanticSnapshot(iconTieAB), BuildSemanticSnapshot(iconTieBA));
+
+      // CustomIcon both-missing-time tie-break
+      PwDatabase iconNoTimeA = Copy(baseDb);
+      PwDatabase iconNoTimeB = Copy(baseDb);
+      iconNoTimeA.CustomIcons[0] = new PwCustomIcon(iconId, new byte[] { 1, 2, 3 }) { Name = "icon-a", LastModificationTime = null };
+      iconNoTimeB.CustomIcons[0] = new PwCustomIcon(iconId, new byte[] { 4, 5, 6 }) { Name = "icon-b", LastModificationTime = null };
+      bool bNoTimeIconWins = CustomDataMergeUtil.ShouldSourceWinIconTie(iconNoTimeA.CustomIcons[0], iconNoTimeB.CustomIcons[0]);
+      AssertContainedMatchesNoOp(iconNoTimeA, iconNoTimeB, !bNoTimeIconWins);
+      AssertContainedMatchesNoOp(iconNoTimeB, iconNoTimeA, bNoTimeIconWins);
+
       // CustomIcon tombstoned in other: older/equal icon in own must not trigger false negative
       PwDatabase iconDeleted = Copy(baseDb);
       iconDeleted.CustomIcons.Clear();
@@ -693,7 +750,7 @@ namespace KeePassLibTests
       AssertContainedMatchesNoOp(sB, sA, bWins);
     }
 
-    // 11. Golden cross-platform vector test for Desktop parity check
+    // 11. Golden cross-platform vector test for Desktop & Rust Core parity check
     [Fact]
     public void GoldenCrossPlatformVectors_TombstoneJsonAndSha256TieBreaks()
     {
@@ -715,36 +772,51 @@ namespace KeePassLibTests
       Assert.Equal(string.CompareOrdinal(hashB, hashA) > 0, bWinsVal);
       Assert.False(CustomDataMergeUtil.ShouldSourceWinStringTie(bWinsVal ? valB : valA, bWinsVal ? valA : valB));
 
-      string canonSettingsA = CustomDataMergeUtil.FormatSettingsCanonical(
-          Color.FromArgb(255, 0x11, 0x22, 0x33),
-          new MemoryProtectionConfig
-          {
-            ProtectTitle = false,
-            ProtectUserName = true,
-            ProtectPassword = true,
-            ProtectUrl = false,
-            ProtectNotes = true,
-          });
-      string canonSettingsB = CustomDataMergeUtil.FormatSettingsCanonical(Color.Empty, new MemoryProtectionConfig());
-      Assert.Equal("#112233\00\01\01\00\01", canonSettingsA);
-      Assert.Equal("\00\00\01\00\00", canonSettingsB);
-
-      string settingsHashA = FormatHexSha256(canonSettingsA);
-      string settingsHashB = FormatHexSha256(canonSettingsB);
+      var memProtA = new MemoryProtectionConfig
+      {
+        ProtectTitle = false,
+        ProtectUserName = true,
+        ProtectPassword = true,
+        ProtectUrl = false,
+        ProtectNotes = true,
+      };
+      var memProtB = new MemoryProtectionConfig
+      {
+        ProtectTitle = false,
+        ProtectUserName = false,
+        ProtectPassword = true,
+        ProtectUrl = false,
+        ProtectNotes = false,
+      };
+      byte[] settingsDigestA = CustomDataMergeUtil.ComputeSettingsDigest(Color.FromArgb(255, 0x11, 0x22, 0x33), memProtA);
+      byte[] settingsDigestB = CustomDataMergeUtil.ComputeSettingsDigest(Color.Empty, memProtB);
+      string settingsHashA = Convert.ToHexString(settingsDigestA).ToLowerInvariant();
+      string settingsHashB = Convert.ToHexString(settingsDigestB).ToLowerInvariant();
       bool bWinsSettings = CustomDataMergeUtil.ShouldSourceWinSettingsTie(
-          Color.FromArgb(255, 0x11, 0x22, 0x33),
-          new MemoryProtectionConfig { ProtectTitle = false, ProtectUserName = true, ProtectPassword = true, ProtectUrl = false, ProtectNotes = true },
-          Color.Empty,
-          new MemoryProtectionConfig());
+          Color.FromArgb(255, 0x11, 0x22, 0x33), memProtA,
+          Color.Empty, memProtB);
       Assert.Equal(string.CompareOrdinal(settingsHashB, settingsHashA) > 0, bWinsSettings);
+
+      var iconUuid = new PwUuid(Convert.FromHexString("0102030405060708090a0b0c0d0e0f10"));
+      var iconA = new PwCustomIcon(iconUuid, new byte[] { 1, 2, 3 }) { Name = "icon-a" };
+      var iconB = new PwCustomIcon(iconUuid, new byte[] { 4, 5, 6 }) { Name = "icon-b" };
+      byte[] iconDigestA = CustomDataMergeUtil.ComputeIconDigest(iconA);
+      byte[] iconDigestB = CustomDataMergeUtil.ComputeIconDigest(iconB);
+      string iconHashA = Convert.ToHexString(iconDigestA).ToLowerInvariant();
+      string iconHashB = Convert.ToHexString(iconDigestB).ToLowerInvariant();
+      bool bWinsIcon = CustomDataMergeUtil.ShouldSourceWinIconTie(iconA, iconB);
+      Assert.Equal(string.CompareOrdinal(iconHashB, iconHashA) > 0, bWinsIcon);
 
       _output.WriteLine($"GOLDEN_TOMBSTONE_JSON={json}");
       _output.WriteLine($"GOLDEN_STR_A={valA} SHA256={hashA}");
       _output.WriteLine($"GOLDEN_STR_B={valB} SHA256={hashB}");
       _output.WriteLine($"GOLDEN_STR_WINNER={(bWinsVal ? valB : valA)}");
-      _output.WriteLine($"GOLDEN_SETTINGS_A={canonSettingsA.Replace("\0", "\\0")} SHA256={settingsHashA}");
-      _output.WriteLine($"GOLDEN_SETTINGS_B={canonSettingsB.Replace("\0", "\\0")} SHA256={settingsHashB}");
+      _output.WriteLine($"GOLDEN_SETTINGS_A_SHA256={settingsHashA}");
+      _output.WriteLine($"GOLDEN_SETTINGS_B_SHA256={settingsHashB}");
       _output.WriteLine($"GOLDEN_SETTINGS_WINNER={(bWinsSettings ? "B" : "A")}");
+      _output.WriteLine($"GOLDEN_ICON_A_SHA256={iconHashA}");
+      _output.WriteLine($"GOLDEN_ICON_B_SHA256={iconHashB}");
+      _output.WriteLine($"GOLDEN_ICON_WINNER={(bWinsIcon ? "B" : "A")}");
     }
 
     // 12. Randomized multi-device property/fuzz test (150 seeds)
@@ -804,6 +876,24 @@ namespace KeePassLibTests
           targetDb.DeletedObjects.Add(new PwDeletedObject(targetUuid, deletionUtc));
         }
 
+        DateTime ClearDeletedObject(PwDatabase targetDb, PwUuid targetUuid, DateTime desiredUtc, bool strictlyNewer)
+        {
+          long desiredSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(desiredUtc);
+          for (int i = (int)targetDb.DeletedObjects.UCount - 1; i >= 0; i--)
+          {
+            PwDeletedObject existingDel = targetDb.DeletedObjects.GetAt((uint)i);
+            if (existingDel.Uuid.Equals(targetUuid))
+            {
+              long delSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(existingDel.DeletionTime);
+              long minSec = strictlyNewer ? delSec + 1 : delSec;
+              if (desiredSec < minSec)
+                desiredSec = minSec;
+              targetDb.DeletedObjects.RemoveAt((uint)i);
+            }
+          }
+          return DateTimeOffset.FromUnixTimeSeconds(desiredSec).UtcDateTime;
+        }
+
         int ops = rng.Next(10, 24);
         for (int op = 0; op < ops; op++)
         {
@@ -837,12 +927,13 @@ namespace KeePassLibTests
             }
             else
             {
+              DateTime readdTs = ClearDeletedObject(dev, id, ts, strictlyNewer: false);
               var created = new PwEntry(false, false)
               {
                 Uuid = id,
-                CreationTime = ts,
-                LastModificationTime = ts,
-                LocationChanged = ts,
+                CreationTime = readdTs,
+                LastModificationTime = readdTs,
+                LocationChanged = readdTs,
               };
               created.Strings.Set(PwDefs.TitleField, new ProtectedString(false, $"add-{op}-{seed}"));
               dev.RootGroup.AddEntry(created, true);
@@ -873,13 +964,15 @@ namespace KeePassLibTests
             }
             else
             {
+              DateTime readdTs = ClearDeletedObject(dev, id, ts, strictlyNewer: false);
+              long readdSec = PwEntryMergeUtil.ToUnixEpochSecondsUtc(readdTs);
               var created = new PwGroup(false, false)
               {
                 Uuid = id,
-                Name = $"g-{tsSec}",
-                CreationTime = ts,
-                LastModificationTime = ts,
-                LocationChanged = ts,
+                Name = $"g-{readdSec}",
+                CreationTime = readdTs,
+                LastModificationTime = readdTs,
+                LocationChanged = readdTs,
               };
               dev.RootGroup.AddGroup(created, true);
             }
@@ -895,7 +988,7 @@ namespace KeePassLibTests
               RecordDeletedObject(dev, id, DateTimeOffset.FromUnixTimeSeconds(effDel).UtcDateTime);
             }
           }
-          else // CustomIcon add / edit / delete (deterministic payload per timestamp so upstream >= 0 keep matches)
+          else // CustomIcon add / edit / delete (distinct names/bytes exercise kpwm-icon-digest-v1 on same-second ties)
           {
             PwUuid id = iconUuids[rng.Next(iconUuids.Length)];
             int idx = dev.CustomIcons.FindIndex(i => i.Uuid.Equals(id));
@@ -913,14 +1006,23 @@ namespace KeePassLibTests
               long prevSec = dev.CustomIcons[idx].LastModificationTime.HasValue
                   ? PwEntryMergeUtil.ToUnixEpochSecondsUtc(dev.CustomIcons[idx].LastModificationTime!.Value)
                   : tsSec - 1;
-              if (tsSec > prevSec)
+              if (tsSec >= prevSec)
               {
-                dev.CustomIcons[idx] = new PwCustomIcon(id, new byte[] { (byte)(tsSec & 0xFF), id.UuidBytes[0] }) { LastModificationTime = ts };
+                dev.CustomIcons[idx] = new PwCustomIcon(id, new byte[] { (byte)op, (byte)seed, (byte)rng.Next(256) })
+                {
+                  Name = $"ic-{op}-{seed}",
+                  LastModificationTime = ts,
+                };
               }
             }
             else
             {
-              dev.CustomIcons.Add(new PwCustomIcon(id, new byte[] { (byte)(tsSec & 0xFF), id.UuidBytes[0] }) { LastModificationTime = ts });
+              DateTime readdTs = ClearDeletedObject(dev, id, ts, strictlyNewer: true);
+              dev.CustomIcons.Add(new PwCustomIcon(id, new byte[] { (byte)op, (byte)seed, (byte)rng.Next(256) })
+              {
+                Name = $"ic-{op}-{seed}",
+                LastModificationTime = readdTs,
+              });
             }
           }
         }
@@ -955,7 +1057,12 @@ namespace KeePassLibTests
 
         // Verify every device is contained in converged and both orders match.
         for (int i = 0; i < deviceCount; i++)
-          Assert.True(DatabaseComparison.ContainsAllChanges(converged, devices[i]), $"Seed {seed}: device {i} not contained in converged");
+        {
+          if (!DatabaseComparison.ContainsAllChanges(converged, devices[i]))
+          {
+            Assert.Fail($"Seed {seed}: device {i} not contained in converged\n---CONVERGED---\n{BuildSemanticSnapshot(converged)}\n---DEVICE {i}---\n{BuildSemanticSnapshot(devices[i])}");
+          }
+        }
 
         string snapConv = BuildSemanticSnapshot(converged);
         string snapConvRev = BuildSemanticSnapshot(convergedRev);

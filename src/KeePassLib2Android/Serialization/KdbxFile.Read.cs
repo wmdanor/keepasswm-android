@@ -271,9 +271,9 @@ namespace KeePassLib.Serialization
 
       CleanUpInnerRandomStream();
 
-      // Reset memory protection settings (to always use reasonable
-      // defaults)
-      m_pwDatabase.MemoryProtection = new MemoryProtectionConfig();
+      // Preserve parsed memory protection settings; fall back to defaults only if unset
+      if (m_pwDatabase.MemoryProtection == null)
+        m_pwDatabase.MemoryProtection = new MemoryProtectionConfig();
 
       // Remove old backups (this call is required here in order to apply
       // the default history maintenance settings for people upgrading from

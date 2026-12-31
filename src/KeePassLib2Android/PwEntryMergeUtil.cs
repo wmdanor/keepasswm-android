@@ -924,7 +924,7 @@ namespace KeePassLib
       return string.IsNullOrEmpty(html) ? string.Empty : html.ToLowerInvariant();
     }
 
-    private static string CanonicalizePlainText(string value)
+    internal static string CanonicalizePlainText(string value)
     {
       if (string.IsNullOrEmpty(value))
         return string.Empty;

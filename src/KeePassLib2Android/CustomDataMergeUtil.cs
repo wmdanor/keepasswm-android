@@ -14,6 +14,7 @@
 //   along with Keepass2Android.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -48,6 +49,14 @@ namespace KeePassLib
     /// Maximum valid UTC Unix whole seconds (<c>9999-12-31T23:59:59Z</c>).
     /// </summary>
     public const long MaxUnixSeconds = PwEntryMergeUtil.MaxUnixTimeSeconds;
+
+    private static readonly byte[] SettingsDigestDomainSeparator =
+        Encoding.ASCII.GetBytes("kpwm-settings-digest-v1\0");
+
+    private static readonly byte[] IconDigestDomainSeparator =
+        Encoding.ASCII.GetBytes("kpwm-icon-digest-v1\0");
+
+    private static readonly byte[] ZeroUuidBytes = new byte[PwUuid.UuidSize];
 
     private readonly struct LiveEntryState
     {
@@ -313,13 +322,14 @@ namespace KeePassLib
     }
 
     /// <summary>
-    /// Formats database color and memory-protection settings into the canonical UTF-8 payload
-    /// used for deterministic same-second tie-breaking.
+    /// Computes the cross-platform <c>kpwm-settings-digest-v1</c> SHA-256 digest over database
+    /// color and memory-protection flags for deterministic same-second tie-breaking.
     /// </summary>
-    public static string FormatSettingsCanonical(Color color, MemoryProtectionConfig? memoryProtection)
+    public static byte[] ComputeSettingsDigest(Color color, MemoryProtectionConfig? memoryProtection)
     {
-      string colorHtml = StrUtil.ColorToUnnamedHtml(color, true);
-      string normalizedColor = string.IsNullOrEmpty(colorHtml) ? string.Empty : colorHtml.ToLowerInvariant();
+      string normalizedColor = (color.IsEmpty || color.A != 255)
+          ? string.Empty
+          : $"#{color.R:x2}{color.G:x2}{color.B:x2}";
 
       bool pTitle = memoryProtection != null && memoryProtection.ProtectTitle;
       bool pUser = memoryProtection != null && memoryProtection.ProtectUserName;
@@ -327,17 +337,20 @@ namespace KeePassLib
       bool pUrl = memoryProtection != null && memoryProtection.ProtectUrl;
       bool pNotes = memoryProtection != null && memoryProtection.ProtectNotes;
 
-      return normalizedColor
-          + "\0" + (pTitle ? "1" : "0")
-          + "\0" + (pUser ? "1" : "0")
-          + "\0" + (pPass ? "1" : "0")
-          + "\0" + (pUrl ? "1" : "0")
-          + "\0" + (pNotes ? "1" : "0");
+      using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+      hash.AppendData(SettingsDigestDomainSeparator);
+      AppendBytes(hash, Encoding.ASCII.GetBytes(normalizedColor));
+      AppendBool(hash, pTitle);
+      AppendBool(hash, pUser);
+      AppendBool(hash, pPass);
+      AppendBool(hash, pUrl);
+      AppendBool(hash, pNotes);
+      return hash.GetHashAndReset();
     }
 
     /// <summary>
-    /// Deterministic SHA-256 tie-break for differing database color / memory-protection settings
-    /// sharing the same UTC second.
+    /// Deterministic SHA-256 tie-break (<c>kpwm-settings-digest-v1</c>) for differing database
+    /// color / memory-protection settings sharing the same UTC second.
     /// </summary>
     public static bool ShouldSourceWinSettingsTie(
         Color targetColor,
@@ -345,12 +358,46 @@ namespace KeePassLib
         Color sourceColor,
         MemoryProtectionConfig? sourceMemoryProtection)
     {
-      string t = FormatSettingsCanonical(targetColor, targetMemoryProtection);
-      string s = FormatSettingsCanonical(sourceColor, sourceMemoryProtection);
-      if (string.Equals(t, s, StringComparison.Ordinal))
+      byte[] targetDigest = ComputeSettingsDigest(targetColor, targetMemoryProtection);
+      byte[] sourceDigest = ComputeSettingsDigest(sourceColor, sourceMemoryProtection);
+      return PwEntryMergeUtil.CompareDigestsUnsigned(sourceDigest, targetDigest) > 0;
+    }
+
+    /// <summary>
+    /// Computes the cross-platform <c>kpwm-icon-digest-v1</c> SHA-256 digest over a custom icon's
+    /// UUID, canonicalized UTF-8 name, and raw PNG bytes for deterministic same-second tie-breaking.
+    /// </summary>
+    public static byte[] ComputeIconDigest(PwCustomIcon icon)
+    {
+      if (icon == null) throw new ArgumentNullException(nameof(icon));
+
+      using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+      hash.AppendData(IconDigestDomainSeparator);
+
+      byte[]? uuidBytes = icon.Uuid?.UuidBytes;
+      if (uuidBytes != null && uuidBytes.Length == PwUuid.UuidSize)
+        hash.AppendData(uuidBytes);
+      else
+        hash.AppendData(ZeroUuidBytes);
+
+      string normName = PwEntryMergeUtil.CanonicalizePlainText(icon.Name ?? string.Empty);
+      AppendBytes(hash, Encoding.UTF8.GetBytes(normName));
+      AppendBytes(hash, icon.ImageDataPng ?? Array.Empty<byte>());
+      return hash.GetHashAndReset();
+    }
+
+    /// <summary>
+    /// Deterministic SHA-256 tie-break (<c>kpwm-icon-digest-v1</c>) for differing custom icons
+    /// sharing the same UTC second (or both missing a modification timestamp).
+    /// </summary>
+    public static bool ShouldSourceWinIconTie(PwCustomIcon? targetIcon, PwCustomIcon? sourceIcon)
+    {
+      if (targetIcon == null || sourceIcon == null)
         return false;
 
-      return CompareUtf8Sha256(s, t) > 0;
+      byte[] targetDigest = ComputeIconDigest(targetIcon);
+      byte[] sourceDigest = ComputeIconDigest(sourceIcon);
+      return PwEntryMergeUtil.CompareDigestsUnsigned(sourceDigest, targetDigest) > 0;
     }
 
     internal static void CopyMemoryProtection(MemoryProtectionConfig target, MemoryProtectionConfig? source)
@@ -360,6 +407,22 @@ namespace KeePassLib
       target.ProtectPassword = source == null || source.ProtectPassword;
       target.ProtectUrl = source != null && source.ProtectUrl;
       target.ProtectNotes = source != null && source.ProtectNotes;
+    }
+
+    private static void AppendBool(IncrementalHash hash, bool value)
+    {
+      Span<byte> buf = stackalloc byte[1];
+      buf[0] = value ? (byte)1 : (byte)0;
+      hash.AppendData(buf);
+    }
+
+    private static void AppendBytes(IncrementalHash hash, byte[] bytes)
+    {
+      Span<byte> lenBuf = stackalloc byte[4];
+      BinaryPrimitives.WriteUInt32BigEndian(lenBuf, (uint)bytes.Length);
+      hash.AppendData(lenBuf);
+      if (bytes.Length > 0)
+        hash.AppendData(bytes);
     }
 
     private static MergePlan BuildMergePlan(StringDictionaryEx target, StringDictionaryEx source, PwMergeMethod mm)

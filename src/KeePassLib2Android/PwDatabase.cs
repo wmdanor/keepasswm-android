@@ -1192,20 +1192,41 @@ namespace KeePassLib
 
           if (odtT.HasValue && odtS.HasValue)
           {
-            bool targetAtLeastAsNew = useUtcSeconds
-                ? (PwEntryMergeUtil.CompareUtcSeconds(odtT.Value, odtS.Value, false) >= 0)
-                : (odtT.Value >= odtS.Value);
-            if (targetAtLeastAsNew) continue;
+            int cmp = useUtcSeconds
+                ? PwEntryMergeUtil.CompareUtcSeconds(odtS.Value, odtT.Value, false)
+                : odtS.Value.CompareTo(odtT.Value);
+            if (cmp < 0) continue;
+            if (cmp == 0)
+            {
+              if (!useUtcSeconds) continue;
+              bool contentDiffers = !string.Equals(ciT.Name, ciS.Name, StringComparison.Ordinal)
+                  || !MemUtil.ArraysEqual(ciT.ImageDataPng, ciS.ImageDataPng);
+              if (!contentDiffers || !CustomDataMergeUtil.ShouldSourceWinIconTie(ciT, ciS))
+                continue;
+            }
           }
           else if (odtT.HasValue) continue;
-          else if (!odtS.HasValue) continue; // Both no time
+          else if (!odtS.HasValue) // Both no time
+          {
+            if (!useUtcSeconds) continue;
+            bool contentDiffers = !string.Equals(ciT.Name, ciS.Name, StringComparison.Ordinal)
+                || !MemUtil.ArraysEqual(ciT.ImageDataPng, ciS.ImageDataPng);
+            if (!contentDiffers || !CustomDataMergeUtil.ShouldSourceWinIconTie(ciT, ciS))
+              continue;
+          }
 
-          m_vCustomIcons[iT] = ciS.Clone();
+          PwCustomIcon ciClone = ciS.Clone();
+          if (useUtcSeconds && ciClone.LastModificationTime.HasValue)
+            ciClone.LastModificationTime = PwEntryMergeUtil.TruncateToUtcSeconds(ciClone.LastModificationTime.Value);
+          m_vCustomIcons[iT] = ciClone;
         }
         else
         {
           d[ciS.Uuid] = m_vCustomIcons.Count;
-          m_vCustomIcons.Add(ciS.Clone());
+          PwCustomIcon ciClone = ciS.Clone();
+          if (useUtcSeconds && ciClone.LastModificationTime.HasValue)
+            ciClone.LastModificationTime = PwEntryMergeUtil.TruncateToUtcSeconds(ciClone.LastModificationTime.Value);
+          m_vCustomIcons.Add(ciClone);
         }
 
         bIconsMod = true;
