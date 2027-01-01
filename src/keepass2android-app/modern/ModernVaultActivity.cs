@@ -223,7 +223,7 @@ namespace keepass2android.modern
         var container = FindViewById<BackgroundOperationContainer>(Resource.Id.background_ops_container);
         if (container == null)
           return null;
-        return _quietProgressUi ??= new ModernSyncAwareProgressUi(this, container);
+        return _quietProgressUi ??= new ModernSyncAwareProgressUi(this, container, () => UpdateSyncIndicator(animateTransitions: true));
       }
     }
 
@@ -3199,6 +3199,7 @@ namespace keepass2android.modern
     {
       if (IsFinishing || IsDestroyed)
         return;
+      _quietProgressUi?.RefreshSuppression();
       UpdateSyncIndicator(animateTransitions: true);
       if (_isActivityResumed
           && App.Kp2a.DatabaseIsUnlocked
@@ -3705,63 +3706,6 @@ namespace keepass2android.modern
         };
       }
 #endif
-    }
-
-    private sealed class ModernSyncAwareProgressUi : IProgressUi, IProgressUiWithStartTime
-    {
-      private readonly ModernVaultActivity _activity;
-      private readonly BackgroundOperationContainer _inner;
-      private bool _suppressForSync;
-
-      public ModernSyncAwareProgressUi(ModernVaultActivity activity, BackgroundOperationContainer inner)
-      {
-        _activity = activity;
-        _inner = inner;
-      }
-
-      public void SetOperationStartTime(DateTime startTimeUtc) => _inner.SetOperationStartTime(startTimeUtc);
-
-      public void Show()
-      {
-        _suppressForSync = ModernSyncStatusTracker.IsSyncing(App.Kp2a.CurrentDb);
-        if (!_suppressForSync)
-          _inner.Show();
-
-        App.Kp2a.UiThreadHandler.Post(() =>
-        {
-          if (!_activity.IsFinishing && !_activity.IsDestroyed)
-            _activity.UpdateSyncIndicator(animateTransitions: true);
-        });
-      }
-
-      public void Hide()
-      {
-        _suppressForSync = false;
-        _inner.Hide();
-        App.Kp2a.UiThreadHandler.Post(() =>
-        {
-          if (!_activity.IsFinishing && !_activity.IsDestroyed)
-            _activity.UpdateSyncIndicator(animateTransitions: true);
-        });
-      }
-
-      public void UpdateMessage(string message)
-      {
-        if (!_suppressForSync)
-          _inner.UpdateMessage(message);
-      }
-
-      public void UpdateSubMessage(string submessage)
-      {
-        if (_suppressForSync && submessage == _activity.GetString(Resource.String.user_interaction_required))
-        {
-          _suppressForSync = false;
-          _inner.Show();
-        }
-
-        if (!_suppressForSync)
-          _inner.UpdateSubMessage(submessage);
-      }
     }
 
     private void DismissActiveVaultActionDialog()

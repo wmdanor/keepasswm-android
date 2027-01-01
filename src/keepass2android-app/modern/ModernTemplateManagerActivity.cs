@@ -55,8 +55,19 @@ namespace keepass2android.modern
       _activityDesign = new ActivityDesign(this);
     }
 
+    private ModernSyncAwareProgressUi? _quietProgressUi;
+
     protected override View? SnackbarAnchorView => FindViewById(Resource.Id.main_content);
-    public IProgressUi? ProgressUi => FindViewById<BackgroundOperationContainer>(Resource.Id.background_ops_container);
+    public IProgressUi? ProgressUi
+    {
+      get
+      {
+        var container = FindViewById<BackgroundOperationContainer>(Resource.Id.background_ops_container);
+        if (container == null)
+          return null;
+        return _quietProgressUi ??= new ModernSyncAwareProgressUi(this, container);
+      }
+    }
 
     public static void Launch(Activity act, PwGroup? targetGroup = null)
     {
