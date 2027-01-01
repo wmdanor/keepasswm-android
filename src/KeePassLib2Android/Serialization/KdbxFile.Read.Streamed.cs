@@ -216,7 +216,10 @@ namespace KeePassLib.Serialization
             }
           }
           else if (xr.Name == ElemSettingsChanged)
+          {
             m_pwDatabase.SettingsChanged = ReadTime(xr);
+            m_bReadSettingsChanged = true;
+          }
           else if (xr.Name == ElemDbName)
             m_pwDatabase.Name = ReadString(xr);
           else if (xr.Name == ElemDbNameChanged)

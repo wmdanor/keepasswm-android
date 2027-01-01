@@ -77,6 +77,7 @@
     <Compile Include="..\keepass2android-app\modern\Core\UriCredentialSanitizer.cs" Link="Core\UriCredentialSanitizer.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\SyncStatusEvaluator.cs" Link="Core\SyncStatusEvaluator.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\SyncStatusTrackerStore.cs" Link="Core\SyncStatusTrackerStore.cs" />
+    <Compile Include="..\keepass2android-app\modern\Core\SyncProgressSuppressionController.cs" Link="Core\SyncProgressSuppressionController.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\AutoSyncTriggerPolicy.cs" Link="Core\AutoSyncTriggerPolicy.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\SyncPushBackoffPolicy.cs" Link="Core\SyncPushBackoffPolicy.cs" />
     <Compile Include="..\keepass2android-app\modern\Core\ToolsGeneratorState.cs" Link="Core\ToolsGeneratorState.cs" />

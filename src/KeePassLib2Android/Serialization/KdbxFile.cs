@@ -254,6 +254,7 @@ namespace KeePassLib.Serialization
 
     private PwDatabase m_pwDatabase; // Not null, see constructor
     private bool m_bUsedOnce = false;
+    private bool m_bReadSettingsChanged = false;
 
     private XmlWriter m_xmlWriter = null;
     private CryptoRandomStream m_randomStream = null;
